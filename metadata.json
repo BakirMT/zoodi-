@@ -1,0 +1,6 @@
+{
+  "name": "ZOODI Collection",
+  "description": "Mobile-first e-commerce storefront and integrated Google Sheet & Cloudinary admin dashboard for ZOODI Collection.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
