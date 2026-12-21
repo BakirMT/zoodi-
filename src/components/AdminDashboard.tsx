@@ -4,35 +4,45 @@ import {
   BarChart3,
   Eye,
   EyeOff,
+  LayoutTemplate,
   Lock,
   LogOut,
   Package,
   ShoppingBag,
 } from "lucide-react";
 import { CONFIG } from "../config";
-import { fetchOrders } from "../services/api";
-import type { AdminTab, OrderRecord, OrderStatus, Product } from "../types";
+import { fetchAdminProducts, fetchOrders } from "../services/api";
+import type {
+  AdminTab,
+  OrderRecord,
+  OrderStatus,
+  Product,
+  StorefrontSettings,
+} from "../types";
 import { AdminAnalyticsTab } from "./admin/AdminAnalyticsTab";
 import { AdminOrdersTab } from "./admin/AdminOrdersTab";
 import { AdminProductEditorTab } from "./admin/AdminProductEditorTab";
+import { AdminStorefrontTab } from "./admin/AdminStorefrontTab";
 
 interface AdminDashboardProps {
   unlocked: boolean;
-  catalogProducts: Product[];
+  settings: StorefrontSettings;
   onUnlock: () => void;
   onLock: () => void;
   onExitToStore: () => void;
-  onPhotosSaved: () => Promise<void>;
+  onSaveSettings: (updates: Partial<StorefrontSettings>) => Promise<void>;
+  onStorefrontDataChanged: () => void;
   onNotify: (type: "success" | "error" | "info", text: string) => void;
 }
 
 export function AdminDashboard({
   unlocked,
-  catalogProducts,
+  settings,
   onUnlock,
   onLock,
   onExitToStore,
-  onPhotosSaved,
+  onSaveSettings,
+  onStorefrontDataChanged,
   onNotify,
 }: AdminDashboardProps) {
   const [password, setPassword] = useState("");
@@ -44,9 +54,50 @@ export function AdminDashboard({
     null
   );
 
+  const [adminProducts, setAdminProducts] = useState<Product[]>([]);
+  const [adminProductsLoading, setAdminProductsLoading] = useState(false);
+
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [ordersLoading, setOrdersLoading] = useState(false);
   const [ordersError, setOrdersError] = useState<string | null>(null);
+
+  const loadAdminCatalog = useCallback(
+    async (options?: { silent?: boolean }) => {
+      if (!options?.silent) {
+        setAdminProductsLoading(true);
+      }
+      try {
+        const list = await fetchAdminProducts();
+        setAdminProducts(list);
+      } catch (err) {
+        if (!options?.silent) {
+          onNotify(
+            "error",
+            err instanceof Error
+              ? err.message
+              : "Could not load admin product catalog."
+          );
+        }
+      } finally {
+        if (!options?.silent) {
+          setAdminProductsLoading(false);
+        }
+      }
+    },
+    [onNotify]
+  );
+
+  const handlePatchAdminProductLocal = useCallback(
+    (productId: string, patch: Partial<Product>) => {
+      setAdminProducts((prev) =>
+        prev.map((item) =>
+          item.id === productId ? { ...item, ...patch } : item
+        )
+      );
+      onStorefrontDataChanged();
+    },
+    [onStorefrontDataChanged]
+  );
 
   const loadOrders = useCallback(async () => {
     setOrdersLoading(true);
@@ -65,9 +116,10 @@ export function AdminDashboard({
 
   useEffect(() => {
     if (unlocked) {
+      void loadAdminCatalog();
       void loadOrders();
     }
-  }, [unlocked, loadOrders]);
+  }, [unlocked, loadAdminCatalog, loadOrders]);
 
   const handlePasswordSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -222,11 +274,11 @@ export function AdminDashboard({
         </div>
       </div>
 
-      {/* 3 Clean Admin Tabs */}
+      {/* 4 Clean Admin Tabs */}
       <div
         role="tablist"
         aria-label="Admin sections"
-        className="grid grid-cols-3 gap-1.5 p-1 bg-slate-100 rounded-2xl border border-[#E2E8F0]"
+        className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1 bg-slate-100 rounded-2xl border border-[#E2E8F0]"
       >
         <button
           role="tab"
@@ -255,7 +307,22 @@ export function AdminDashboard({
           }`}
         >
           <Package className="w-4 h-4 shrink-0" />
-          <span className="truncate">Products &amp; Photos</span>
+          <span>Products</span>
+        </button>
+
+        <button
+          role="tab"
+          type="button"
+          aria-selected={activeTab === "storefront"}
+          onClick={() => setActiveTab("storefront")}
+          className={`h-10 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap px-2 ${
+            activeTab === "storefront"
+              ? "bg-[#009B9E] text-white shadow-xs"
+              : "text-slate-600 hover:text-[#132238]"
+          }`}
+        >
+          <LayoutTemplate className="w-4 h-4 shrink-0" />
+          <span>Storefront</span>
         </button>
 
         <button
@@ -277,11 +344,11 @@ export function AdminDashboard({
       {/* Active Tab Content */}
       {activeTab === "analytics" && (
         <AdminAnalyticsTab
-          products={catalogProducts}
+          products={adminProducts}
           orders={orders}
-          ordersLoading={ordersLoading}
+          ordersLoading={ordersLoading || adminProductsLoading}
           onRefreshAll={() => {
-            void onPhotosSaved();
+            void loadAdminCatalog();
             void loadOrders();
           }}
           onEditProduct={handleJumpToProductEdit}
@@ -290,10 +357,22 @@ export function AdminDashboard({
 
       {activeTab === "products" && (
         <AdminProductEditorTab
-          catalogProducts={catalogProducts}
+          catalogProducts={adminProducts}
           requestedProductId={requestedProductId}
           onClearRequestedProduct={() => setRequestedProductId(null)}
-          onSaved={onPhotosSaved}
+          onSaved={async (options) => {
+            await loadAdminCatalog(options);
+            onStorefrontDataChanged();
+          }}
+          onPatchProductLocal={handlePatchAdminProductLocal}
+          onNotify={onNotify}
+        />
+      )}
+
+      {activeTab === "storefront" && (
+        <AdminStorefrontTab
+          settings={settings}
+          onSaveSettings={onSaveSettings}
           onNotify={onNotify}
         />
       )}

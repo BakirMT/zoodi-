@@ -5,6 +5,8 @@ export interface ProductSpec {
   value: string;
 }
 
+export type PublishStatus = "Published" | "Draft";
+
 export interface Product {
   id: string;
   name: string;
@@ -20,6 +22,9 @@ export interface Product {
   stockQuantity: number | null;
   status: string;
   inStock: boolean;
+  publishStatus: PublishStatus;
+  isPublished: boolean;
+  tags: string[];
   description: string;
   images: string[];
   rawImageField: string;
@@ -36,7 +41,32 @@ export interface CartItem {
 
 export type AppView = "home" | "categories" | "cart" | "profile" | "admin";
 
-export type AdminTab = "analytics" | "products" | "orders";
+export type AdminTab = "analytics" | "products" | "storefront" | "orders";
+
+export interface StorefrontSettings {
+  hero_image_url: string;
+  hero_show_text: "true" | "false";
+  hero_heading: string;
+  hero_subtitle: string;
+  hero_show_button: "true" | "false";
+  hero_button_label: string;
+  hero_target: string;
+  hero_custom_url: string;
+  cat_img_all: string;
+  cat_img_fashion: string;
+  cat_img_perfume: string;
+  cat_img_footwear: string;
+  cat_img_accessories: string;
+  cat_img_electronics: string;
+  cat_img_home_living: string;
+}
+
+export interface ApiSettingsResponse {
+  status: string;
+  settings?: Record<string, unknown>;
+  data?: Record<string, unknown>;
+  message?: string;
+}
 
 export type OrderStatus =
   | "Pending"

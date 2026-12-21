@@ -40,6 +40,7 @@ test("computeAdminAnalytics calculates KPIs, revenue excluding cancelled, and mi
     "Stock Quantity": 20,
     "Image URL(s)": "https://res.cloudinary.com/demo/image/upload/a.jpg",
     Status: "In Stock",
+    Publish: "Published",
   });
   const p2 = normalizeProduct({
     Category: "Fashion",
@@ -49,6 +50,7 @@ test("computeAdminAnalytics calculates KPIs, revenue excluding cancelled, and mi
     "Stock Quantity": 3,
     "Image URL(s)": "",
     Status: "In Stock",
+    Publish: "Draft",
   });
   const p3 = normalizeProduct({
     Category: "Perfume",
@@ -80,6 +82,8 @@ test("computeAdminAnalytics calculates KPIs, revenue excluding cancelled, and mi
 
   const stats = computeAdminAnalytics([p1, p2, p3], orders);
   assert.equal(stats.totalProducts, 3);
+  assert.equal(stats.publishedCount, 1);
+  assert.equal(stats.draftCount, 2);
   assert.equal(stats.inStockCount, 2);
   assert.equal(stats.lowStockCount, 1);
   assert.equal(stats.outOfStockCount, 1);
@@ -99,6 +103,8 @@ test("splitEditableFields separates Basic Info from dynamic category specs", () 
     Brand: "ZOODI",
     "Price (INR)": 500,
     "Image URL(s)": "https://example.com/a.jpg",
+    Publish: "Published",
+    Tags: "Trending, Featured",
     Fabric: "100% Cotton",
     GSM: 240,
   });

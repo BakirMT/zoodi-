@@ -1,29 +1,55 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Check,
   CloudUpload,
+  Eye,
+  EyeOff,
   Loader2,
+  Pencil,
   Save,
   Search,
   Star,
+  Tag,
   X,
 } from "lucide-react";
 import {
   fetchProductById,
+  toggleProductPublish,
   updateProductDetails,
+  updateProductTags,
   uploadImageToCloudinary,
 } from "../../services/api";
-import type { Product } from "../../types";
+import type { Product, PublishStatus } from "../../types";
 import {
   moveImageToCover,
   PRODUCT_STATUS_OPTIONS,
   splitEditableFields,
 } from "../../utils/adminUtils";
+import {
+  formatINR,
+  formatTagsCsv,
+  hasProductTag,
+  HOMEPAGE_SECTION_TAGS,
+  toggleProductTag,
+  type HomepageSectionTag,
+} from "../../utils/productUtils";
+import { ProductVisual } from "../ProductVisual";
+
+type PublishFilter = "all" | "published" | "draft";
+
+const TAG_ACTIVE_STYLES: Record<HomepageSectionTag, string> = {
+  Trending: "bg-[#F96B3A] border-[#F96B3A] text-white",
+  "Best Selling": "bg-[#D97706] border-[#D97706] text-white",
+  "New Arrivals": "bg-[#009B9E] border-[#009B9E] text-white",
+  Featured: "bg-[#132238] border-[#132238] text-white",
+};
 
 interface AdminProductEditorTabProps {
   catalogProducts: Product[];
   requestedProductId: string | null;
   onClearRequestedProduct: () => void;
-  onSaved: () => Promise<void>;
+  onSaved: (options?: { silent?: boolean }) => Promise<void>;
+  onPatchProductLocal: (productId: string, patch: Partial<Product>) => void;
   onNotify: (type: "success" | "error" | "info", text: string) => void;
 }
 
@@ -32,12 +58,20 @@ export function AdminProductEditorTab({
   requestedProductId,
   onClearRequestedProduct,
   onSaved,
+  onPatchProductLocal,
   onNotify,
 }: AdminProductEditorTabProps) {
   const [productIdInput, setProductIdInput] = useState("ZD-FSH-001");
+  const [publishFilter, setPublishFilter] = useState<PublishFilter>("all");
   const [fetching, setFetching] = useState(false);
   const [fetchError, setFetchError] = useState("");
   const [product, setProduct] = useState<Product | null>(null);
+  const [publishStatus, setPublishStatus] = useState<PublishStatus>("Draft");
+  const [editorTags, setEditorTags] = useState<string[]>([]);
+  const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [savingTagsById, setSavingTagsById] = useState<Record<string, boolean>>(
+    {}
+  );
 
   const [basicFields, setBasicFields] = useState<Record<string, string>>({});
   const [specFields, setSpecFields] = useState<
@@ -51,6 +85,21 @@ export function AdminProductEditorTab({
   const [saving, setSaving] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const publishedCount = useMemo(
+    () => catalogProducts.filter((p) => p.isPublished).length,
+    [catalogProducts]
+  );
+  const draftCount = catalogProducts.length - publishedCount;
+  const visibleCatalog = useMemo(() => {
+    if (publishFilter === "published") {
+      return catalogProducts.filter((p) => p.isPublished);
+    }
+    if (publishFilter === "draft") {
+      return catalogProducts.filter((p) => !p.isPublished);
+    }
+    return catalogProducts;
+  }, [catalogProducts, publishFilter]);
 
   const handleFetchProduct = useCallback(
     async (idOverride?: string) => {
@@ -68,6 +117,8 @@ export function AdminProductEditorTab({
         const fetched = await fetchProductById(targetId);
         const split = splitEditableFields(fetched.raw);
         setProduct(fetched);
+        setPublishStatus(fetched.publishStatus);
+        setEditorTags(fetched.tags);
         setBasicFields(split.basic);
         setSpecFields(split.specs);
         setImageUrls(fetched.images);
@@ -79,6 +130,8 @@ export function AdminProductEditorTab({
             : "Could not fetch product details.";
         setFetchError(msg);
         setProduct(null);
+        setPublishStatus("Draft");
+        setEditorTags([]);
         setBasicFields({});
         setSpecFields([]);
         setImageUrls([]);
@@ -87,6 +140,145 @@ export function AdminProductEditorTab({
       }
     },
     [productIdInput, onNotify]
+  );
+
+  const handleTogglePublish = useCallback(
+    async (targetId: string, nextStatus: PublishStatus) => {
+      const prevStatus: PublishStatus =
+        nextStatus === "Published" ? "Draft" : "Published";
+      setTogglingId(targetId);
+
+      // Optimistically reflect publish change immediately
+      onPatchProductLocal(targetId, {
+        publishStatus: nextStatus,
+        isPublished: nextStatus === "Published",
+      });
+      if (product?.id === targetId) {
+        setPublishStatus(nextStatus);
+        setProduct((prev) =>
+          prev
+            ? {
+                ...prev,
+                publishStatus: nextStatus,
+                isPublished: nextStatus === "Published",
+              }
+            : prev
+        );
+      }
+
+      try {
+        await toggleProductPublish(targetId, nextStatus);
+        onNotify(
+          "success",
+          nextStatus === "Published"
+            ? `${targetId} is now Published on storefront`
+            : `${targetId} moved back to Draft`
+        );
+        void onSaved({ silent: true });
+      } catch (err) {
+        // Roll back on failure
+        onPatchProductLocal(targetId, {
+          publishStatus: prevStatus,
+          isPublished: prevStatus === "Published",
+        });
+        if (product?.id === targetId) {
+          setPublishStatus(prevStatus);
+          setProduct((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  publishStatus: prevStatus,
+                  isPublished: prevStatus === "Published",
+                }
+              : prev
+          );
+        }
+        const msg =
+          err instanceof Error
+            ? err.message
+            : "Could not update publish status.";
+        onNotify("error", msg);
+      } finally {
+        setTogglingId(null);
+      }
+    },
+    [product?.id, onPatchProductLocal, onNotify, onSaved]
+  );
+
+  const handleToggleTag = useCallback(
+    async (
+      targetId: string,
+      currentTags: string[],
+      tag: HomepageSectionTag
+    ) => {
+      const prevTags = [...currentTags];
+      const nextTags = toggleProductTag(prevTags, tag);
+      const added = nextTags.length > prevTags.length;
+
+      setSavingTagsById((prev) => ({ ...prev, [targetId]: true }));
+
+      // Optimistic local state update (row + active editor stay in sync)
+      onPatchProductLocal(targetId, {
+        tags: nextTags,
+        raw: {
+          ...(catalogProducts.find((p) => p.id === targetId)?.raw ?? {}),
+          Tags: formatTagsCsv(nextTags),
+        },
+      });
+      if (product?.id === targetId) {
+        setEditorTags(nextTags);
+        setProduct((prev) =>
+          prev
+            ? {
+                ...prev,
+                tags: nextTags,
+                raw: { ...prev.raw, Tags: formatTagsCsv(nextTags) },
+              }
+            : prev
+        );
+      }
+
+      try {
+        // Always sends `Tags: ""` when all tags are unchecked so Sheets clears the cell
+        await updateProductTags(targetId, nextTags);
+        onNotify(
+          "success",
+          nextTags.length === 0
+            ? `Cleared all homepage tags for ${targetId}`
+            : added
+              ? `Added "${tag}" to ${targetId}`
+              : `Removed "${tag}" from ${targetId}`
+        );
+        void onSaved({ silent: true });
+      } catch (err) {
+        // Roll back local state if Sheet write failed
+        onPatchProductLocal(targetId, {
+          tags: prevTags,
+          raw: {
+            ...(catalogProducts.find((p) => p.id === targetId)?.raw ?? {}),
+            Tags: formatTagsCsv(prevTags),
+          },
+        });
+        if (product?.id === targetId) {
+          setEditorTags(prevTags);
+          setProduct((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  tags: prevTags,
+                  raw: { ...prev.raw, Tags: formatTagsCsv(prevTags) },
+                }
+              : prev
+          );
+        }
+        const msg =
+          err instanceof Error ? err.message : "Could not update tags.";
+        onNotify("error", msg);
+      } finally {
+        setSavingTagsById((prev) => ({ ...prev, [targetId]: false }));
+      }
+    },
+    [catalogProducts, product?.id, onPatchProductLocal, onNotify, onSaved]
   );
 
   useEffect(() => {
@@ -156,7 +348,12 @@ export function AdminProductEditorTab({
       return;
     }
 
-    const updates: Record<string, string | number> = { ...basicFields };
+    const updates: Record<string, string | number> = {
+      ...basicFields,
+      Publish: publishStatus,
+      // Always include Tags even when empty ("") so Google Sheets clears the cell
+      Tags: formatTagsCsv(editorTags),
+    };
     for (const numericKey of [
       "Price (INR)",
       "Discount Price (INR)",
@@ -228,21 +425,202 @@ export function AdminProductEditorTab({
         </form>
 
         {catalogProducts.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-            {catalogProducts.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => void handleFetchProduct(item.id)}
-                className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold whitespace-nowrap shrink-0 tabular-nums transition cursor-pointer ${
-                  product?.id === item.id
-                    ? "bg-[#E6F6F6] border-[#009B9E] text-[#007F82]"
-                    : "bg-white border-[#E2E8F0] text-slate-600 hover:border-[#009B9E]"
-                }`}
+          <div className="space-y-3 pt-1">
+            {/* All / Published / Draft filter tabs */}
+            <div
+              role="tablist"
+              aria-label="Filter products by publish status"
+              className="flex flex-wrap items-center gap-1.5"
+            >
+              {(
+                [
+                  { id: "all", label: "All", count: catalogProducts.length },
+                  { id: "published", label: "Published", count: publishedCount },
+                  { id: "draft", label: "Draft", count: draftCount },
+                ] as const
+              ).map((tab) => {
+                const active = publishFilter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setPublishFilter(tab.id)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition cursor-pointer tabular-nums ${
+                      active
+                        ? "bg-[#132238] border-[#132238] text-white"
+                        : "bg-white border-[#E2E8F0] text-slate-600 hover:border-[#009B9E]"
+                    }`}
+                  >
+                    <span>{tab.label}</span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold leading-none ${
+                        active
+                          ? "bg-white/20 text-white"
+                          : "bg-slate-100 text-slate-600"
+                      }`}
+                    >
+                      {tab.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Catalog rows with status badge + direct Publish/Unpublish toggle */}
+            {visibleCatalog.length === 0 ? (
+              <div className="bg-white rounded-xl border border-dashed border-[#CBD5E1] px-4 py-6 text-center text-xs text-slate-500">
+                No {publishFilter === "published" ? "published" : "draft"} products yet.
+              </div>
+            ) : (
+              <div
+                data-testid="admin-catalog-list"
+                className="bg-white rounded-2xl border border-[#E2E8F0] divide-y divide-[#E2E8F0] max-h-[340px] overflow-y-auto"
               >
-                {item.id}
-              </button>
-            ))}
+                {visibleCatalog.map((item) => {
+                  const isSelected = product?.id === item.id;
+                  const isToggling = togglingId === item.id;
+                  const isSavingTags = Boolean(savingTagsById[item.id]);
+                  const nextStatus: PublishStatus = item.isPublished
+                    ? "Draft"
+                    : "Published";
+                  return (
+                    <div
+                      key={item.id}
+                      data-testid={`admin-product-row-${item.id}`}
+                      className={`px-3 py-3 space-y-2.5 transition ${
+                        isSelected ? "bg-[#F2FAFA]" : "hover:bg-slate-50/70"
+                      }`}
+                    >
+                      <div className="flex items-center gap-3">
+                        <div className="w-10 h-10 rounded-lg overflow-hidden border border-[#E2E8F0] shrink-0">
+                          <ProductVisual
+                            product={item}
+                            alt={item.name}
+                            className="w-full h-full"
+                            compact
+                          />
+                        </div>
+
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center flex-wrap gap-1.5">
+                            <span className="text-[11px] font-bold text-[#132238] tabular-nums">
+                              {item.id}
+                            </span>
+                            <span
+                              className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold leading-none ${
+                                item.isPublished
+                                  ? "bg-[#E6F6F6] text-[#007F82]"
+                                  : "bg-amber-50 text-[#B45309] border border-amber-200/70"
+                              }`}
+                            >
+                              {item.publishStatus}
+                            </span>
+                          </div>
+                          <p className="text-xs font-medium text-slate-600 truncate mt-0.5">
+                            {item.rawName || item.name}
+                            <span className="text-slate-300 mx-1">&middot;</span>
+                            <span>{item.category}</span>
+                            {item.effectivePrice !== null && item.effectivePrice > 0 && (
+                              <>
+                                <span className="text-slate-300 mx-1">&middot;</span>
+                                <span className="tabular-nums font-semibold text-[#132238]">
+                                  {formatINR(item.effectivePrice)}
+                                </span>
+                              </>
+                            )}
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={isToggling}
+                            onClick={() =>
+                              void handleTogglePublish(item.id, nextStatus)
+                            }
+                            aria-label={
+                              item.isPublished
+                                ? `Unpublish ${item.id}`
+                                : `Publish ${item.id}`
+                            }
+                            className={`inline-flex items-center gap-1 h-8 px-2.5 rounded-lg text-[11px] font-semibold border transition cursor-pointer disabled:opacity-60 ${
+                              item.isPublished
+                                ? "bg-white border-amber-200 text-[#B45309] hover:bg-amber-50"
+                                : "bg-[#009B9E] border-[#009B9E] text-white hover:bg-[#007F82]"
+                            }`}
+                          >
+                            {isToggling ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : item.isPublished ? (
+                              <EyeOff className="w-3 h-3" />
+                            ) : (
+                              <Eye className="w-3 h-3" />
+                            )}
+                            <span className="hidden sm:inline">
+                              {item.isPublished ? "Unpublish" : "Publish"}
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => void handleFetchProduct(item.id)}
+                            aria-label={`Edit ${item.id}`}
+                            className={`inline-flex items-center gap-1 h-8 px-2.5 rounded-lg text-[11px] font-semibold border transition cursor-pointer ${
+                              isSelected
+                                ? "bg-[#132238] border-[#132238] text-white"
+                                : "bg-white border-[#E2E8F0] text-[#132238] hover:border-[#009B9E]"
+                            }`}
+                          >
+                            <Pencil className="w-3 h-3" />
+                            <span>Edit</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Instant multi-select homepage section tag chips */}
+                      <div className="flex flex-wrap items-center gap-1.5 sm:pl-[52px]">
+                        <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400 mr-0.5">
+                          <Tag className="w-3 h-3" aria-hidden="true" />
+                          <span>Tags</span>
+                        </span>
+                        {HOMEPAGE_SECTION_TAGS.map((tag) => {
+                          const active = hasProductTag(item, tag);
+                          return (
+                            <button
+                              key={tag}
+                              type="button"
+                              aria-pressed={active}
+                              disabled={isSavingTags}
+                              onClick={() =>
+                                void handleToggleTag(item.id, item.tags, tag)
+                              }
+                              className={`inline-flex items-center gap-1 h-6 px-2 rounded-md border text-[10px] font-semibold transition cursor-pointer disabled:opacity-60 ${
+                                active
+                                  ? TAG_ACTIVE_STYLES[tag]
+                                  : "bg-white border-[#E2E8F0] text-slate-500 hover:border-[#009B9E] hover:text-[#132238]"
+                              }`}
+                            >
+                              {active && (
+                                <Check className="w-2.5 h-2.5 stroke-[3]" aria-hidden="true" />
+                              )}
+                              <span>{tag}</span>
+                            </button>
+                          );
+                        })}
+                        {isSavingTags && (
+                          <Loader2
+                            className="w-3 h-3 animate-spin text-[#009B9E] ml-0.5"
+                            aria-label="Saving tags"
+                          />
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
 
@@ -262,7 +640,7 @@ export function AdminProductEditorTab({
             Select or fetch a product to edit
           </p>
           <p className="text-xs text-slate-500">
-            Click any Product ID pill above or enter an ID and press Fetch Product.
+            Click Edit on any row above or enter a Product ID and press Fetch Product.
           </p>
         </div>
       ) : (
@@ -270,18 +648,127 @@ export function AdminProductEditorTab({
           data-testid="admin-product-editor"
           className="space-y-5"
         >
-          {/* Active product banner */}
-          <div className="flex items-center justify-between flex-wrap gap-2 bg-[#E6F6F6] border border-[#009B9E]/30 rounded-xl px-4 py-2.5">
-            <div className="text-sm font-bold text-[#132238]">
-              Editing <span className="tabular-nums">{product.id}</span>
-              <span className="text-slate-400 font-normal mx-1.5">&middot;</span>
-              <span className="text-[#007F82] font-semibold">
-                {product.category}
-              </span>
+          {/* Active product banner with Publish/Unpublish toggle */}
+          <div className="flex items-center justify-between flex-wrap gap-3 bg-[#E6F6F6] border border-[#009B9E]/30 rounded-xl px-4 py-3">
+            <div className="space-y-0.5">
+              <div className="flex items-center flex-wrap gap-2 text-sm font-bold text-[#132238]">
+                <span>
+                  Editing <span className="tabular-nums">{product.id}</span>
+                </span>
+                <span className="text-slate-400 font-normal">&middot;</span>
+                <span className="text-[#007F82] font-semibold">
+                  {product.category}
+                </span>
+                <span
+                  data-testid="editor-publish-badge"
+                  className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold ${
+                    publishStatus === "Published"
+                      ? "bg-[#009B9E] text-white"
+                      : "bg-amber-100 text-[#B45309] border border-amber-300/60"
+                  }`}
+                >
+                  {publishStatus}
+                </span>
+              </div>
+              <p className="text-xs text-slate-600 font-medium">
+                {specFields.length} category fields loaded
+              </p>
             </div>
-            <span className="text-xs text-slate-600 font-medium">
-              {specFields.length} category fields loaded
-            </span>
+
+            <button
+              type="button"
+              data-testid="editor-publish-toggle"
+              disabled={togglingId === product.id || saving}
+              onClick={() =>
+                void handleTogglePublish(
+                  product.id,
+                  publishStatus === "Published" ? "Draft" : "Published"
+                )
+              }
+              className={`inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl text-xs font-bold border transition cursor-pointer disabled:opacity-60 ${
+                publishStatus === "Published"
+                  ? "bg-white border-amber-300 text-[#B45309] hover:bg-amber-50"
+                  : "bg-[#009B9E] border-[#009B9E] text-white hover:bg-[#007F82]"
+              }`}
+            >
+              {togglingId === product.id ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : publishStatus === "Published" ? (
+                <EyeOff className="w-3.5 h-3.5" />
+              ) : (
+                <Eye className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {publishStatus === "Published"
+                  ? "Unpublish (Move to Draft)"
+                  : "Publish to Storefront"}
+              </span>
+            </button>
+          </div>
+
+          {/* Homepage Section Tags card inside Edit Form */}
+          <div
+            data-testid="editor-tags-section"
+            className="bg-white rounded-2xl border border-[#E2E8F0] p-4 sm:p-5 space-y-3"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-[#132238]">
+                  Homepage Section Tags
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Toggles save immediately to Google Sheets. Uncheck all to remove this product from tagged homepage sections.
+                </p>
+              </div>
+              {savingTagsById[product.id] && (
+                <Loader2
+                  className="w-4 h-4 animate-spin text-[#009B9E] shrink-0 mt-0.5"
+                  aria-label="Saving tags"
+                />
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {HOMEPAGE_SECTION_TAGS.map((tag) => {
+                const active = editorTags.some(
+                  (t) => t.trim().toLowerCase() === tag.toLowerCase()
+                );
+                return (
+                  <button
+                    key={tag}
+                    type="button"
+                    aria-pressed={active}
+                    disabled={Boolean(savingTagsById[product.id]) || saving}
+                    onClick={() =>
+                      void handleToggleTag(product.id, editorTags, tag)
+                    }
+                    className={`inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl border text-xs font-bold transition cursor-pointer disabled:opacity-60 ${
+                      active
+                        ? TAG_ACTIVE_STYLES[tag]
+                        : "bg-white border-[#CBD5E1] text-slate-700 hover:border-[#009B9E] hover:text-[#132238]"
+                    }`}
+                  >
+                    {active && (
+                      <Check className="w-3.5 h-3.5 stroke-[2.5]" aria-hidden="true" />
+                    )}
+                    <span>{tag}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {editorTags.length === 0 ? (
+              <p className="text-[11px] text-slate-400 font-medium">
+                No tags assigned — will not appear in Trending Now, Best Selling, New Arrivals, or Featured.
+              </p>
+            ) : (
+              <p className="text-[11px] text-slate-500 font-medium">
+                Active Tags value:{" "}
+                <span className="font-semibold text-[#132238]">
+                  {formatTagsCsv(editorTags)}
+                </span>
+              </p>
+            )}
           </div>
 
           {/* 1. Basic Info Section */}

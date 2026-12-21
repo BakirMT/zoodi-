@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { onAuthStateChanged, type User as FirebaseUser } from "firebase/auth";
 import {
+  Award,
+  Flame,
   Footprints,
   Headphones,
   Home,
@@ -9,6 +11,7 @@ import {
   Search,
   Shirt,
   Sparkles,
+  Star,
   Watch,
   X,
 } from "lucide-react";
@@ -17,6 +20,7 @@ import { auth } from "./firebase";
 import { AdminDashboard } from "./components/AdminDashboard";
 import { BottomNav } from "./components/BottomNav";
 import { CartDrawer } from "./components/CartDrawer";
+import { CategoryBar } from "./components/CategoryBar";
 import { CategoryDrawer } from "./components/CategoryDrawer";
 import { Header } from "./components/Header";
 import { HeroBanner } from "./components/HeroBanner";
@@ -24,23 +28,49 @@ import { ProductCard, ProductCardSkeleton } from "./components/ProductCard";
 import { ProductDetailView } from "./components/ProductDetailView";
 import { ProfileView } from "./components/ProfileView";
 import { Toast } from "./components/Toast";
-import { fetchAllProducts } from "./services/api";
+import {
+  fetchSettings,
+  fetchStorefrontProducts,
+  saveSettings,
+} from "./services/api";
 import type {
   AppView,
   CartItem,
   CustomerDetails,
   Product,
+  StorefrontSettings,
   ToastMessage,
 } from "./types";
 import { buildProfileStorageKey, isAdminRoute } from "./utils/authUtils";
-import { calculateCartTotals, filterProducts } from "./utils/productUtils";
+import {
+  calculateCartTotals,
+  filterProducts,
+  filterPublishedProducts,
+  getPopulatedHomepageSections,
+  type HomepageSectionTag,
+} from "./utils/productUtils";
+import {
+  DEFAULT_STOREFRONT_SETTINGS,
+  normalizeStorefrontSettings,
+} from "./utils/settingsUtils";
 
 const CART_STORAGE_KEY = "zoodi_cart_v1";
 const FAVORITES_STORAGE_KEY = "zoodi_favorites_v1";
 const LOCAL_ORDERS_STORAGE_KEY = "zoodi_local_order_ids_v1";
 const GUEST_PROFILE_KEY = "zoodi_profile_guest";
+const SETTINGS_CACHE_KEY = "zoodi_settings_cache_v1";
 
 const EMPTY_DETAILS: CustomerDetails = { name: "", phone: "", address: "" };
+
+const SECTION_ICONS: Record<
+  HomepageSectionTag,
+  { icon: typeof Flame; colorClass: string }
+> = {
+  Trending: { icon: Flame, colorClass: "text-[#F96B3A]" },
+  "Best Selling": { icon: Award, colorClass: "text-[#D97706]" },
+  "New Arrivals": { icon: Sparkles, colorClass: "text-[#009B9E]" },
+  Featured: { icon: Star, colorClass: "text-[#132238]" },
+};
 
 const CATEGORY_ICONS: Record<string, typeof LayoutGrid> = {
   All: LayoutGrid,
@@ -75,6 +105,17 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
+  // Temporary localStorage cache/fallback only — always overwritten by live getSettings
+  const [settings, setSettings] = useState<StorefrontSettings>(() => {
+    const cached = loadJson<Record<string, unknown> | null>(
+      SETTINGS_CACHE_KEY,
+      null
+    );
+    return cached
+      ? normalizeStorefrontSettings(cached)
+      : DEFAULT_STOREFRONT_SETTINGS;
+  });
+
   const [selectedCategory, setSelectedCategory] = useState<string>("All");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
@@ -96,7 +137,9 @@ export default function App() {
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const catalogSectionRef = useRef<HTMLElement | null>(null);
+  const catalogSectionRef = useRef<HTMLDivElement | null>(null);
+  const catalogRequestIdRef = useRef(0);
+  const prevViewRef = useRef<AppView>(activeView);
 
   const showToast = useCallback((type: ToastMessage["type"], text: string) => {
     if (toastTimerRef.current !== null) {
@@ -136,31 +179,83 @@ export default function App() {
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
-  const loadCatalog = useCallback(async () => {
-    setLoading(true);
+  const loadCatalog = useCallback(async (options?: { silent?: boolean }) => {
+    const silent = Boolean(options?.silent);
+    const requestId = ++catalogRequestIdRef.current;
+    if (!silent) {
+      setLoading(true);
+    }
     setLoadError(null);
     try {
-      const list = await fetchAllProducts();
+      // Customer storefront fetches strictly WITHOUT mode=admin
+      const list = await fetchStorefrontProducts();
+      if (requestId !== catalogRequestIdRef.current) return;
       setProducts(list);
     } catch (err) {
-      setLoadError(
-        err instanceof Error
-          ? err.message
-          : "Unable to load products right now."
-      );
+      if (requestId !== catalogRequestIdRef.current) return;
+      if (!silent) {
+        setLoadError(
+          err instanceof Error
+            ? err.message
+            : "Unable to load products right now."
+        );
+      }
     } finally {
-      setLoading(false);
+      if (requestId === catalogRequestIdRef.current && !silent) {
+        setLoading(false);
+      }
     }
   }, []);
 
+  const loadSettings = useCallback(async () => {
+    try {
+      const fresh = await fetchSettings();
+      setSettings(fresh);
+      try {
+        localStorage.setItem(SETTINGS_CACHE_KEY, JSON.stringify(fresh));
+      } catch {
+        // Ignore storage quota errors
+      }
+    } catch {
+      // Keep cached/default fallback if Sheet settings endpoint is temporarily unreachable
+    }
+  }, []);
+
+  const handleSaveSettings = useCallback(
+    async (updates: Partial<StorefrontSettings>) => {
+      await saveSettings(updates);
+      const next = normalizeStorefrontSettings({ ...settings, ...updates });
+      setSettings(next);
+      try {
+        localStorage.setItem(SETTINGS_CACHE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage quota errors
+      }
+      // Refresh from Sheet to confirm canonical shared persistence
+      void loadSettings();
+    },
+    [settings, loadSettings]
+  );
+
+  // Always re-fetch fresh storefront data & settings when returning from /admin
+  useEffect(() => {
+    const wasAdmin = prevViewRef.current === "admin";
+    prevViewRef.current = activeView;
+    if (wasAdmin && activeView !== "admin") {
+      void loadCatalog({ silent: true });
+      void loadSettings();
+    }
+  }, [activeView, loadCatalog, loadSettings]);
+
   useEffect(() => {
     void loadCatalog();
+    void loadSettings();
     return () => {
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
       }
     };
-  }, [loadCatalog]);
+  }, [loadCatalog, loadSettings]);
 
   useEffect(() => {
     try {
@@ -216,18 +311,31 @@ export default function App() {
 
   const cartTotals = useMemo(() => calculateCartTotals(cart), [cart]);
 
+  const publishedProducts = useMemo(
+    () => filterPublishedProducts(products),
+    [products]
+  );
+
+  const populatedHomepageSections = useMemo(
+    () => getPopulatedHomepageSections(publishedProducts),
+    [publishedProducts]
+  );
+
+  const isFilteringHome =
+    selectedCategory !== "All" || searchQuery.trim().length > 0;
+
   const filteredProducts = useMemo(
-    () => filterProducts(products, selectedCategory, searchQuery),
-    [products, selectedCategory, searchQuery]
+    () => filterProducts(publishedProducts, selectedCategory, searchQuery),
+    [publishedProducts, selectedCategory, searchQuery]
   );
 
   const categoryCounts = useMemo(() => {
-    const map: Record<string, number> = { All: products.length };
-    for (const p of products) {
+    const map: Record<string, number> = { All: publishedProducts.length };
+    for (const p of publishedProducts) {
       map[p.category] = (map[p.category] || 0) + 1;
     }
     return map;
-  }, [products]);
+  }, [publishedProducts]);
 
   const handleAddToCart = useCallback(
     (product: Product, selectedOption?: string) => {
@@ -353,8 +461,37 @@ export default function App() {
     }, 60);
   }, [handleNavigate]);
 
-  const handleShopNow = useCallback(() => {
-    setSelectedCategory("Fashion");
+  const handleHeroTargetAction = useCallback((target: string) => {
+    const clean = target.trim();
+    if (!clean || clean === "All") {
+      setSelectedCategory("All");
+      setSearchQuery("");
+      catalogSectionRef.current?.scrollIntoView({ behavior: "smooth" });
+      return;
+    }
+
+    if (clean === "Trending" || clean === "Best Selling") {
+      setSelectedCategory("All");
+      setSearchQuery("");
+      window.setTimeout(() => {
+        const slug = clean === "Trending" ? "trending" : "best-selling";
+        const sectionEl = document.querySelector(`[data-testid="section-${slug}"]`);
+        if (sectionEl) {
+          sectionEl.scrollIntoView({ behavior: "smooth" });
+        } else {
+          catalogSectionRef.current?.scrollIntoView({ behavior: "smooth" });
+        }
+      }, 40);
+      return;
+    }
+
+    if (CATEGORIES.includes(clean as (typeof CATEGORIES)[number])) {
+      setSelectedCategory(clean);
+      setSearchQuery("");
+      catalogSectionRef.current?.scrollIntoView({ behavior: "smooth" });
+      return;
+    }
+
     catalogSectionRef.current?.scrollIntoView({ behavior: "smooth" });
   }, []);
 
@@ -398,64 +535,30 @@ export default function App() {
               )}
             </div>
 
-            {/* Hero Banner */}
-            <HeroBanner onShopNow={handleShopNow} />
+            {/* Customizable Hero Banner */}
+            <HeroBanner
+              settings={settings}
+              onTargetAction={handleHeroTargetAction}
+            />
 
-            {/* Horizontal Category Tabs */}
-            <div
-              role="tablist"
-              aria-label="Product categories"
-              className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1"
-            >
-              {CATEGORIES.map((category) => {
-                const Icon = CATEGORY_ICONS[category] ?? LayoutGrid;
-                const active = selectedCategory === category;
-                return (
-                  <button
-                    key={category}
-                    role="tab"
-                    type="button"
-                    aria-selected={active}
-                    onClick={() => setSelectedCategory(category)}
-                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs sm:text-[13px] font-semibold border whitespace-nowrap shrink-0 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#009B9E] ${
-                      active
-                        ? "bg-[#009B9E] text-white border-[#009B9E] shadow-xs"
-                        : "bg-white text-slate-700 border-[#E2E8F0] hover:border-[#009B9E]/60 hover:text-[#132238]"
-                    }`}
-                  >
-                    <Icon className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>{category}</span>
-                  </button>
-                );
-              })}
-            </div>
+            {/* Circular Image Category Bar */}
+            <CategoryBar
+              selectedCategory={selectedCategory}
+              settings={settings}
+              onSelectCategory={setSelectedCategory}
+            />
 
-            {/* Featured Products Grid */}
-            <section
-              ref={catalogSectionRef}
-              aria-label="Featured products"
-              className="space-y-3"
-            >
-              <div className="flex items-baseline justify-between gap-2">
-                <h2 className="text-base sm:text-xl font-bold text-[#132238]">
-                  {selectedCategory === "All"
-                    ? "Featured Products"
-                    : selectedCategory}
-                </h2>
-                {!loading && !loadError && (
-                  <span className="text-xs font-medium text-slate-500 tabular-nums">
-                    {filteredProducts.length}{" "}
-                    {filteredProducts.length === 1 ? "item" : "items"}
-                  </span>
-                )}
-              </div>
-
+            {/* Dynamic Homepage Sections & Catalog Grid */}
+            <div ref={catalogSectionRef} className="space-y-6 sm:space-y-8">
               {loading ? (
-                <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-5">
-                  {Array.from({ length: 8 }).map((_, idx) => (
-                    <ProductCardSkeleton key={idx} />
-                  ))}
-                </div>
+                <section aria-label="Loading products" className="space-y-3">
+                  <div className="h-5 w-36 bg-slate-200/80 rounded animate-pulse" />
+                  <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-5">
+                    {Array.from({ length: 8 }).map((_, idx) => (
+                      <ProductCardSkeleton key={idx} />
+                    ))}
+                  </div>
+                </section>
               ) : loadError ? (
                 <div className="bg-white rounded-2xl border border-[#E2E8F0] px-6 py-12 text-center space-y-3">
                   <p className="text-base font-bold text-[#132238]">
@@ -473,41 +576,141 @@ export default function App() {
                     <span>Retry</span>
                   </button>
                 </div>
-              ) : filteredProducts.length === 0 ? (
-                <div className="bg-white rounded-2xl border border-[#E2E8F0] px-6 py-12 text-center space-y-3">
-                  <p className="text-base font-bold text-[#132238]">
-                    No matching products found
-                  </p>
-                  <p className="text-sm text-slate-500">
-                    Try a different keyword or switch back to all categories.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSearchQuery("");
-                      setSelectedCategory("All");
-                    }}
-                    className="inline-flex items-center justify-center h-10 px-5 rounded-xl bg-[#009B9E] hover:bg-[#007F82] text-white text-sm font-semibold cursor-pointer"
-                  >
-                    Clear Filters
-                  </button>
-                </div>
-              ) : (
+              ) : publishedProducts.length === 0 ? (
                 <div
-                  data-testid="product-grid"
-                  className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-5"
+                  data-testid="storefront-empty"
+                  className="bg-white rounded-2xl border border-[#E2E8F0] px-6 py-12 text-center space-y-2"
                 >
-                  {filteredProducts.map((product) => (
-                    <ProductCard
-                      key={product.id}
-                      product={product}
-                      onOpen={(p) => setSelectedProduct(p)}
-                      onQuickAdd={(p) => handleAddToCart(p)}
-                    />
-                  ))}
+                  <p className="text-base font-bold text-[#132238]">
+                    No products published yet
+                  </p>
+                  <p className="text-sm text-slate-500 max-w-md mx-auto">
+                    New arrivals are being prepared and will appear here as soon as they are published.
+                  </p>
                 </div>
+              ) : isFilteringHome ? (
+                <section aria-label="Filtered products" className="space-y-3">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <h2 className="text-base sm:text-xl font-bold text-[#132238]">
+                      {selectedCategory === "All"
+                        ? "Search Results"
+                        : selectedCategory}
+                    </h2>
+                    <span className="text-xs font-medium text-slate-500 tabular-nums">
+                      {filteredProducts.length}{" "}
+                      {filteredProducts.length === 1 ? "item" : "items"}
+                    </span>
+                  </div>
+
+                  {filteredProducts.length === 0 ? (
+                    <div className="bg-white rounded-2xl border border-[#E2E8F0] px-6 py-12 text-center space-y-3">
+                      <p className="text-base font-bold text-[#132238]">
+                        No matching products found
+                      </p>
+                      <p className="text-sm text-slate-500">
+                        Try a different keyword or switch back to all categories.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSearchQuery("");
+                          setSelectedCategory("All");
+                        }}
+                        className="inline-flex items-center justify-center h-10 px-5 rounded-xl bg-[#009B9E] hover:bg-[#007F82] text-white text-sm font-semibold cursor-pointer"
+                      >
+                        Clear Filters
+                      </button>
+                    </div>
+                  ) : (
+                    <div
+                      data-testid="product-grid"
+                      className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-5"
+                    >
+                      {filteredProducts.map((product) => (
+                        <ProductCard
+                          key={product.id}
+                          product={product}
+                          onOpen={(p) => setSelectedProduct(p)}
+                          onQuickAdd={(p) => handleAddToCart(p)}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </section>
+              ) : (
+                <>
+                  {/* Tagged Homepage Sections (hidden cleanly when 0 matching published products) */}
+                  {populatedHomepageSections.map((section) => {
+                    const meta = SECTION_ICONS[section.tag];
+                    const SectionIcon = meta.icon;
+                    return (
+                      <section
+                        key={section.slug}
+                        data-testid={`section-${section.slug}`}
+                        aria-label={section.title}
+                        className="space-y-3"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <h2 className="inline-flex items-center gap-2 text-base sm:text-xl font-bold text-[#132238]">
+                            <SectionIcon
+                              className={`w-4 h-4 sm:w-5 sm:h-5 ${meta.colorClass}`}
+                              aria-hidden="true"
+                            />
+                            <span>{section.title}</span>
+                          </h2>
+                          <span className="text-xs font-medium text-slate-500 tabular-nums">
+                            {section.products.length}{" "}
+                            {section.products.length === 1 ? "item" : "items"}
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-5">
+                          {section.products.map((product) => (
+                            <ProductCard
+                              key={`${section.slug}-${product.id}`}
+                              product={product}
+                              onOpen={(p) => setSelectedProduct(p)}
+                              onQuickAdd={(p) => handleAddToCart(p)}
+                            />
+                          ))}
+                        </div>
+                      </section>
+                    );
+                  })}
+
+                  {/* Full Published Catalog */}
+                  <section
+                    data-testid="section-all-products"
+                    aria-label="All products"
+                    className="space-y-3"
+                  >
+                    <div className="flex items-baseline justify-between gap-2">
+                      <h2 className="text-base sm:text-xl font-bold text-[#132238]">
+                        All Products
+                      </h2>
+                      <span className="text-xs font-medium text-slate-500 tabular-nums">
+                        {publishedProducts.length}{" "}
+                        {publishedProducts.length === 1 ? "item" : "items"}
+                      </span>
+                    </div>
+
+                    <div
+                      data-testid="product-grid"
+                      className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-5"
+                    >
+                      {publishedProducts.map((product) => (
+                        <ProductCard
+                          key={product.id}
+                          product={product}
+                          onOpen={(p) => setSelectedProduct(p)}
+                          onQuickAdd={(p) => handleAddToCart(p)}
+                        />
+                      ))}
+                    </div>
+                  </section>
+                </>
               )}
-            </section>
+            </div>
           </div>
         )}
 
@@ -578,7 +781,7 @@ export default function App() {
             savedDetails={customerDetails}
             favorites={favorites}
             localOrderIds={localOrderIds}
-            products={products}
+            products={publishedProducts}
             onSaveDetails={handleSaveCustomerDetails}
             onOpenProduct={(p) => setSelectedProduct(p)}
             onAddToCart={(p) => handleAddToCart(p)}
@@ -589,14 +792,15 @@ export default function App() {
         {activeView === "admin" && (
           <AdminDashboard
             unlocked={adminUnlocked}
-            catalogProducts={products}
+            settings={settings}
             onUnlock={() => setAdminUnlocked(true)}
             onLock={() => {
               setAdminUnlocked(false);
               handleNavigate("home");
             }}
             onExitToStore={() => handleNavigate("home")}
-            onPhotosSaved={loadCatalog}
+            onSaveSettings={handleSaveSettings}
+            onStorefrontDataChanged={() => void loadCatalog({ silent: true })}
             onNotify={showToast}
           />
         )}

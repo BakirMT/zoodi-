@@ -36,6 +36,9 @@ const SYSTEM_EXCLUDED_KEYS = new Set([
   "category",
   "image url(s)",
   "image urls",
+  "publish",
+  "tags",
+  "tag",
   ...BASIC_INFO_KEYS.map((k) => k.toLowerCase()),
 ]);
 
@@ -133,6 +136,8 @@ export interface CategoryBreakdownItem {
 
 export interface AdminAnalytics {
   totalProducts: number;
+  publishedCount: number;
+  draftCount: number;
   inStockCount: number;
   lowStockCount: number;
   outOfStockCount: number;
@@ -153,6 +158,8 @@ export function computeAdminAnalytics(
   orders: OrderRecord[]
 ): AdminAnalytics {
   const totalProducts = products.length;
+  let publishedCount = 0;
+  let draftCount = 0;
   let inStockCount = 0;
   let lowStockCount = 0;
   let outOfStockCount = 0;
@@ -163,6 +170,8 @@ export function computeAdminAnalytics(
   const categoryMap = new Map<string, number>();
 
   for (const product of products) {
+    if (product.isPublished) publishedCount += 1;
+    else draftCount += 1;
     categoryMap.set(product.category, (categoryMap.get(product.category) || 0) + 1);
 
     const isOut =
@@ -209,6 +218,8 @@ export function computeAdminAnalytics(
 
   return {
     totalProducts,
+    publishedCount,
+    draftCount,
     inStockCount,
     lowStockCount,
     outOfStockCount,

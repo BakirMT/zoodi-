@@ -76,8 +76,12 @@ export function AdminAnalyticsTab({
           <p className="text-2xl font-extrabold text-[#132238] tabular-nums">
             {stats.totalProducts}
           </p>
-          <p className="text-[11px] text-slate-500 tabular-nums">
-            Across {stats.categoryBreakdown.length} categories
+          <p className="text-[11px] font-medium tabular-nums">
+            <span className="text-[#007F82]">
+              {stats.publishedCount} published
+            </span>
+            <span className="text-slate-300 mx-1">&middot;</span>
+            <span className="text-[#D97706]">{stats.draftCount} draft</span>
           </p>
         </div>
 
@@ -217,6 +221,7 @@ export function AdminAnalyticsTab({
                         product={product}
                         alt={product.name}
                         className="w-full h-full"
+                        compact
                       />
                     </div>
 

@@ -47,29 +47,23 @@ export function ProductCard({ product, onOpen, onQuickAdd }: ProductCardProps) {
         </button>
 
         {/* Price row */}
-        <div className="flex items-baseline flex-wrap gap-x-1.5 gap-y-0.5 tabular-nums">
-          {product.effectivePrice !== null ? (
-            <>
-              <span className="text-sm sm:text-base font-bold text-[#132238]">
-                {formatINR(product.effectivePrice)}
-              </span>
-              {hasDiscount && (
-                <span className="text-[11px] sm:text-xs text-slate-400 line-through">
-                  {formatINR(product.price)}
-                </span>
-              )}
-              {product.discountPercent > 0 && (
-                <span className="text-[10px] sm:text-[11px] font-bold text-[#E11D5A]">
-                  {product.discountPercent}% OFF
-                </span>
-              )}
-            </>
-          ) : (
-            <span className="text-xs sm:text-[13px] font-semibold text-slate-600">
-              Price on request
+        {product.effectivePrice !== null && product.effectivePrice > 0 && (
+          <div className="flex items-baseline flex-wrap gap-x-1.5 gap-y-0.5 tabular-nums">
+            <span className="text-sm sm:text-base font-bold text-[#132238]">
+              {formatINR(product.effectivePrice)}
             </span>
-          )}
-        </div>
+            {hasDiscount && (
+              <span className="text-[11px] sm:text-xs text-slate-400 line-through">
+                {formatINR(product.price)}
+              </span>
+            )}
+            {product.discountPercent > 0 && (
+              <span className="text-[10px] sm:text-[11px] font-bold text-[#E11D5A]">
+                {product.discountPercent}% OFF
+              </span>
+            )}
+          </div>
+        )}
 
         {/* Bottom stock + quick add row */}
         <div className="mt-auto pt-1 flex items-center justify-between gap-2">

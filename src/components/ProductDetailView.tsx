@@ -244,7 +244,7 @@ export function ProductDetailView({
 
                 {/* Price + discount + stock row */}
                 <div className="flex items-center flex-wrap gap-2.5 pt-1 tabular-nums">
-                  {product.effectivePrice !== null ? (
+                  {product.effectivePrice !== null && product.effectivePrice > 0 && (
                     <>
                       <span className="text-2xl font-extrabold text-[#132238]">
                         {formatINR(product.effectivePrice)}
@@ -260,10 +260,6 @@ export function ProductDetailView({
                         </span>
                       )}
                     </>
-                  ) : (
-                    <span className="text-lg font-bold text-[#132238]">
-                      Price on request
-                    </span>
                   )}
 
                   {product.inStock ? (
@@ -279,9 +275,11 @@ export function ProductDetailView({
                 </div>
               </div>
 
-              <p className="text-sm text-slate-600 leading-relaxed">
-                {product.description}
-              </p>
+              {product.description && (
+                <p className="text-sm text-slate-600 leading-relaxed">
+                  {product.description}
+                </p>
+              )}
 
               {/* Option / Size Selector */}
               {product.sizes.length > 0 && (

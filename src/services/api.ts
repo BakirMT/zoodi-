@@ -2,15 +2,19 @@ import { CONFIG } from "../config";
 import type {
   ApiListResponse,
   ApiOrderCreateResponse,
+  ApiSettingsResponse,
   ApiSingleResponse,
   CartItem,
   CustomerDetails,
   OrderRecord,
   OrderStatus,
   Product,
+  PublishStatus,
+  StorefrontSettings,
 } from "../types";
 import { normalizeOrderRecord } from "../utils/adminUtils";
-import { normalizeProduct } from "../utils/productUtils";
+import { formatTagsCsv, normalizeProduct } from "../utils/productUtils";
+import { normalizeStorefrontSettings } from "../utils/settingsUtils";
 
 async function postToSheet<T = { status: string; message?: string }>(
   payload: Record<string, unknown>
@@ -43,16 +47,21 @@ async function postToSheet<T = { status: string; message?: string }>(
   }
 }
 
-export async function fetchAllProducts(signal?: AbortSignal): Promise<Product[]> {
-  const url = `${CONFIG.SCRIPT_URL}?action=all&key=${encodeURIComponent(CONFIG.API_KEY)}`;
+async function fetchProductsWithMode(
+  mode: "storefront" | "admin",
+  signal?: AbortSignal
+): Promise<Product[]> {
+  const modeSuffix = mode === "admin" ? "&mode=admin" : "";
+  const url = `${CONFIG.SCRIPT_URL}?key=${encodeURIComponent(CONFIG.API_KEY)}&action=all${modeSuffix}`;
   const response = await fetch(url, {
     method: "GET",
     redirect: "follow",
+    cache: "no-store",
     signal,
   });
 
   if (!response.ok) {
-    throw new Error(`Storefront request failed (${response.status})`);
+    throw new Error(`Catalog request failed (${response.status})`);
   }
 
   const json = (await response.json()) as ApiListResponse;
@@ -60,7 +69,27 @@ export async function fetchAllProducts(signal?: AbortSignal): Promise<Product[]>
     throw new Error(json.message || "Unexpected product catalog response");
   }
 
-  return json.data.map((row) => normalizeProduct(row));
+  return json.data
+    .filter((row) => String(row["Product ID"] ?? "").trim() !== "")
+    .map((row) => normalizeProduct(row));
+}
+
+/** Customer storefront catalog fetch (strictly WITHOUT mode=admin). */
+export async function fetchStorefrontProducts(
+  signal?: AbortSignal
+): Promise<Product[]> {
+  return fetchProductsWithMode("storefront", signal);
+}
+
+/** Admin panel catalog fetch (MUST include &mode=admin to receive Draft + Published). */
+export async function fetchAdminProducts(
+  signal?: AbortSignal
+): Promise<Product[]> {
+  return fetchProductsWithMode("admin", signal);
+}
+
+export async function fetchAllProducts(signal?: AbortSignal): Promise<Product[]> {
+  return fetchStorefrontProducts(signal);
 }
 
 export async function fetchProductById(
@@ -76,6 +105,7 @@ export async function fetchProductById(
   const response = await fetch(url, {
     method: "GET",
     redirect: "follow",
+    cache: "no-store",
     signal,
   });
 
@@ -151,6 +181,37 @@ export async function updateProductDetails(
   });
 }
 
+export async function toggleProductPublish(
+  productId: string,
+  publishStatus: PublishStatus
+): Promise<{ status: string; message?: string }> {
+  return postToSheet({
+    action: "updateProduct",
+    id: productId.trim(),
+    updates: {
+      Publish: publishStatus,
+    },
+  });
+}
+
+/**
+ * Updates a product's Tags cell in Google Sheets.
+ * IMPORTANT: Always includes `Tags` in `updates`, sending `""` when all tags
+ * are cleared so Google Sheets empties the cell cleanly.
+ */
+export async function updateProductTags(
+  productId: string,
+  tags: string[]
+): Promise<{ status: string; message?: string }> {
+  return postToSheet({
+    action: "updateProduct",
+    id: productId.trim(),
+    updates: {
+      Tags: formatTagsCsv(tags),
+    },
+  });
+}
+
 export async function fetchOrders(signal?: AbortSignal): Promise<OrderRecord[]> {
   const url = `${CONFIG.SCRIPT_URL}?action=orders&key=${encodeURIComponent(CONFIG.API_KEY)}`;
   const response = await fetch(url, {
@@ -211,5 +272,37 @@ export async function updateOrderStatus(
     action: "updateOrderStatus",
     orderId: orderId.trim(),
     status,
+  });
+}
+
+export async function fetchSettings(
+  signal?: AbortSignal
+): Promise<StorefrontSettings> {
+  const url = `${CONFIG.SCRIPT_URL}?key=${encodeURIComponent(CONFIG.API_KEY)}&action=getSettings`;
+  const response = await fetch(url, {
+    method: "GET",
+    redirect: "follow",
+    cache: "no-store",
+    signal,
+  });
+
+  if (!response.ok) {
+    throw new Error(`Settings request failed (${response.status})`);
+  }
+
+  const json = (await response.json()) as ApiSettingsResponse;
+  if (json.status !== "success") {
+    throw new Error(json.message || "Unexpected settings response");
+  }
+
+  return normalizeStorefrontSettings(json.settings ?? json.data ?? {});
+}
+
+export async function saveSettings(
+  settings: Partial<StorefrontSettings>
+): Promise<{ status: string; message?: string }> {
+  return postToSheet({
+    action: "saveSettings",
+    settings,
   });
 }

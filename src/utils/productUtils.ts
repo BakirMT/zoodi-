@@ -4,6 +4,7 @@ import type {
   CustomerDetails,
   Product,
   ProductSpec,
+  PublishStatus,
   RawSheetRecord,
 } from "../types";
 
@@ -20,8 +21,33 @@ const BASE_META_FIELDS = new Set([
   "image url(s)",
   "image urls",
   "status",
+  "publish",
+  "tags",
+  "tag",
   "description",
 ]);
+
+export const HOMEPAGE_SECTION_TAGS = [
+  "Trending",
+  "Best Selling",
+  "New Arrivals",
+  "Featured",
+] as const;
+
+export type HomepageSectionTag = (typeof HOMEPAGE_SECTION_TAGS)[number];
+
+export interface HomepageSectionDefinition {
+  tag: HomepageSectionTag;
+  title: string;
+  slug: string;
+}
+
+export const HOMEPAGE_SECTIONS: readonly HomepageSectionDefinition[] = [
+  { tag: "Trending", title: "Trending Now", slug: "trending" },
+  { tag: "Best Selling", title: "Best Selling", slug: "best-selling" },
+  { tag: "New Arrivals", title: "New Arrivals", slug: "new-arrivals" },
+  { tag: "Featured", title: "Featured", slug: "featured" },
+] as const;
 
 const SPEC_LABEL_MAP: Record<string, string> = {
   "style number": "Style No",
@@ -96,47 +122,109 @@ export function calculateDiscountPercent(
   return Math.round(((price - discountPrice) / price) * 100);
 }
 
+export function parsePublishStatus(rawValue: unknown): PublishStatus {
+  return toCleanString(rawValue).toLowerCase() === "published"
+    ? "Published"
+    : "Draft";
+}
+
+function canonicalizeTag(rawTag: string): string {
+  const lower = rawTag.trim().toLowerCase();
+  const match = HOMEPAGE_SECTION_TAGS.find((t) => t.toLowerCase() === lower);
+  return match ?? rawTag.trim();
+}
+
+/**
+ * Splits a comma- or newline-separated Tags cell, trims items, drops blanks,
+ * and deduplicates case-insensitively while preserving canonical homepage tag casing.
+ */
+export function parseTags(rawValue: unknown): string[] {
+  const raw = toCleanString(rawValue);
+  if (!raw) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const part of raw.split(/[\n,]+/)) {
+    const cleaned = part.trim();
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(canonicalizeTag(cleaned));
+  }
+  return result;
+}
+
+export function formatTagsCsv(tags: string[]): string {
+  const cleaned = parseTags(tags.join(","));
+  return cleaned.join(", ");
+}
+
+export function hasProductTag(product: Pick<Product, "tags">, tag: string): boolean {
+  const needle = tag.trim().toLowerCase();
+  if (!needle) return false;
+  return product.tags.some((t) => t.trim().toLowerCase() === needle);
+}
+
+/**
+ * Toggles a single tag ON or OFF while preserving deterministic order
+ * (homepage tags in canonical order first, then any custom tags).
+ */
+export function toggleProductTag(currentTags: string[], tag: string): string[] {
+  const target = canonicalizeTag(tag);
+  const targetLower = target.toLowerCase();
+  const normalized = parseTags(currentTags.join(","));
+  const exists = normalized.some((t) => t.toLowerCase() === targetLower);
+  const next = exists
+    ? normalized.filter((t) => t.toLowerCase() !== targetLower)
+    : [...normalized, target];
+
+  const sectionOrder = new Map<string, number>(
+    HOMEPAGE_SECTION_TAGS.map((t, idx) => [t.toLowerCase(), idx])
+  );
+  return [...next].sort((a, b) => {
+    const aIdx = sectionOrder.get(a.toLowerCase());
+    const bIdx = sectionOrder.get(b.toLowerCase());
+    if (aIdx !== undefined && bIdx !== undefined) return aIdx - bIdx;
+    if (aIdx !== undefined) return -1;
+    if (bIdx !== undefined) return 1;
+    return 0;
+  });
+}
+
+/**
+ * Returns only Published products carrying the exact homepage tag (case-insensitive, trimmed).
+ */
+export function getProductsBySectionTag(
+  products: Product[],
+  tag: HomepageSectionTag
+): Product[] {
+  return products.filter((p) => p.isPublished && hasProductTag(p, tag));
+}
+
+export function getPopulatedHomepageSections(
+  products: Product[]
+): Array<HomepageSectionDefinition & { products: Product[] }> {
+  return HOMEPAGE_SECTIONS.map((section) => ({
+    ...section,
+    products: getProductsBySectionTag(products, section.tag),
+  })).filter((section) => section.products.length > 0);
+}
+
 export function deriveDisplayName(
   raw: RawSheetRecord,
-  category: string,
+  _category: string,
   id: string
 ): string {
   const explicitName = toCleanString(raw["Product Name"]);
   if (explicitName) return explicitName;
 
+  // Use only real sheet fields (never hardcoded sample product names)
   const productStyle = toCleanString(raw["Product Style"]);
   const color = toCleanString(raw["Color"]);
-  const brand = toCleanString(raw["Brand"]);
-  const footwearType = toCleanString(raw["Footwear Type"]);
-  const accessoryType = toCleanString(raw["Accessory Type"]);
-  const volume = toCleanString(raw["Volume (ml/g)"]);
-  const modelNumber = toCleanString(raw["Model Number"]);
-
   if (productStyle) {
     return color ? `${productStyle} - ${color}` : productStyle;
   }
-  if (footwearType) {
-    return brand ? `${brand} ${footwearType}` : footwearType;
-  }
-  if (accessoryType) {
-    return brand ? `${brand} ${accessoryType}` : accessoryType;
-  }
-  if (category === "Perfume") {
-    return [brand || "ZOODI", "Woody Amber Perfume", volume ? `(${volume})` : ""]
-      .filter(Boolean)
-      .join(" ");
-  }
-  if (category === "Electronics" && modelNumber) {
-    return `${brand || "ZOODI Tech"} Wireless Audio (${modelNumber})`;
-  }
-  if (category === "Home & Living") {
-    const desc = toCleanString(raw["Description"]);
-    if (desc.toLowerCase().includes("diffuser")) {
-      return `${brand || "ZOODI Home"} Stoneware Reed Diffuser`;
-    }
-  }
-  if (brand && category) return `${brand} ${category}`;
-  return id || "ZOODI Product";
+  return id || "Untitled Product";
 }
 
 export function extractSizes(raw: RawSheetRecord): string[] {
@@ -202,14 +290,18 @@ export function normalizeProduct(
       : stockQuantity > 0;
   const status = rawStatus || (inStock ? "In Stock" : "Out of Stock");
 
+  const publishStatus = parsePublishStatus(raw["Publish"] ?? raw["publish"]);
+  const isPublished = publishStatus === "Published";
+  const tags = parseTags(
+    raw["Tags"] ?? raw["tags"] ?? raw["Tag"] ?? raw["tag"] ?? ""
+  );
+
   const rawImageField = toCleanString(
     raw["Image URL(s)"] ?? raw["Image URLs"] ?? ""
   );
   const images = parseImageUrls(rawImageField);
 
-  const description =
-    toCleanString(raw["Description"]) ||
-    "Curated item from the ZOODI Collection crafted for everyday style and durability.";
+  const description = toCleanString(raw["Description"]);
 
   return {
     id,
@@ -226,6 +318,9 @@ export function normalizeProduct(
     stockQuantity,
     status,
     inStock,
+    publishStatus,
+    isPublished,
+    tags,
     description,
     images,
     rawImageField,
@@ -235,8 +330,16 @@ export function normalizeProduct(
   };
 }
 
+/**
+ * Customer storefront filter: returns ONLY rows explicitly marked "Published"
+ * (case-insensitive, trimmed). Any "Draft", empty, or missing Publish value is hidden.
+ */
+export function filterPublishedProducts(products: Product[]): Product[] {
+  return products.filter((product) => product.isPublished);
+}
+
 export function formatINR(amount: number | null): string {
-  if (amount === null || !Number.isFinite(amount)) return "Price on request";
+  if (amount === null || !Number.isFinite(amount)) return "—";
   return `${CONFIG.CURRENCY_SYMBOL}${Math.round(amount).toLocaleString("en-IN")}`;
 }
 
@@ -315,7 +418,7 @@ export function buildWhatsAppOrderUrl(
 
   items.forEach((item, index) => {
     const unit = item.product.effectivePrice;
-    const lineTotal = unit !== null ? formatINR(unit * item.quantity) : "Price on request";
+    const lineTotal = unit !== null ? formatINR(unit * item.quantity) : "—";
     const optionPart = item.selectedOption ? ` | Option: ${item.selectedOption}` : "";
     lines.push(
       `${index + 1}. *${item.product.name}*`,
@@ -328,9 +431,6 @@ export function buildWhatsAppOrderUrl(
   lines.push(`Subtotal: ${formatINR(totals.subtotal)}`);
   lines.push(`Delivery: FREE`);
   lines.push(`*Total Amount: ${formatINR(totals.total)}*`);
-  if (totals.hasUnpricedItems) {
-    lines.push("_(Some selected items are priced on request — please confirm final total.)_");
-  }
 
   lines.push("");
   lines.push("*Delivery Details:*");
@@ -352,7 +452,7 @@ export function buildWhatsAppProductUrl(
     `*${product.name}*`,
     `Product ID: ${product.id}`,
     optionLine ? optionLine.trim() : null,
-    `Price: ${formatINR(product.effectivePrice)}`,
+    product.effectivePrice !== null ? `Price: ${formatINR(product.effectivePrice)}` : null,
     "",
     "Please confirm availability and delivery details.",
   ]
