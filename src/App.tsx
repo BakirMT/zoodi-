@@ -22,6 +22,7 @@ import { BottomNav } from "./components/BottomNav";
 import { CartDrawer } from "./components/CartDrawer";
 import { CategoryBar } from "./components/CategoryBar";
 import { CategoryDrawer } from "./components/CategoryDrawer";
+import { CheckoutModal } from "./components/CheckoutModal";
 import { Header } from "./components/Header";
 import { HeroBanner } from "./components/HeroBanner";
 import { ProductCard, ProductCardSkeleton } from "./components/ProductCard";
@@ -60,7 +61,12 @@ const LOCAL_ORDERS_STORAGE_KEY = "zoodi_local_order_ids_v1";
 const GUEST_PROFILE_KEY = "zoodi_profile_guest";
 const SETTINGS_CACHE_KEY = "zoodi_settings_cache_v1";
 
-const EMPTY_DETAILS: CustomerDetails = { name: "", phone: "", address: "" };
+const EMPTY_DETAILS: CustomerDetails = {
+  name: "",
+  phone: "",
+  address: "",
+  email: "",
+};
 
 const SECTION_ICONS: Record<
   HomepageSectionTag,
@@ -119,6 +125,7 @@ export default function App() {
   const [selectedCategory, setSelectedCategory] = useState<string>("All");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
+  const [directBuyItem, setDirectBuyItem] = useState<CartItem | null>(null);
 
   const [cart, setCart] = useState<CartItem[]>(() =>
     loadJson<CartItem[]>(CART_STORAGE_KEY, [])
@@ -164,6 +171,7 @@ export default function App() {
         name: stored.name || firebaseUser?.displayName || "",
         phone: stored.phone || "",
         address: stored.address || "",
+        email: stored.email || firebaseUser?.email || "",
       });
     });
     return () => unsubscribe();
@@ -310,6 +318,11 @@ export default function App() {
   );
 
   const cartTotals = useMemo(() => calculateCartTotals(cart), [cart]);
+
+  const savedAddresses = useMemo(() => {
+    const trimmed = customerDetails.address.trim();
+    return user && trimmed ? [trimmed] : [];
+  }, [user, customerDetails.address]);
 
   const publishedProducts = useMemo(
     () => filterPublishedProducts(products),
@@ -765,6 +778,8 @@ export default function App() {
           <CartDrawer
             items={cart}
             initialCustomerDetails={customerDetails}
+            userEmail={user?.email ?? ""}
+            savedAddresses={savedAddresses}
             onOrderCreated={handleOrderCreated}
             onBack={() => handleNavigate("home")}
             onUpdateQty={handleUpdateQty}
@@ -830,12 +845,37 @@ export default function App() {
         <ProductDetailView
           product={selectedProduct}
           isFavorite={favorites.includes(selectedProduct.id)}
-          onClose={() => setSelectedProduct(null)}
+          onClose={() => {
+            setDirectBuyItem(null);
+            setSelectedProduct(null);
+          }}
           onToggleFavorite={handleToggleFavorite}
           onAddToCart={handleAddToCart}
+          onBuyNow={(product, selectedOption) =>
+            setDirectBuyItem({
+              product,
+              quantity: 1,
+              selectedOption: selectedOption ?? product.sizes[0],
+            })
+          }
           onShare={(p) => void handleShareProduct(p)}
         />
       )}
+
+      <CheckoutModal
+        open={Boolean(directBuyItem)}
+        mode="direct"
+        items={directBuyItem ? [directBuyItem] : []}
+        initialCustomerDetails={customerDetails}
+        userEmail={user?.email ?? ""}
+        savedAddresses={savedAddresses}
+        onClose={() => setDirectBuyItem(null)}
+        onOrderCreated={handleOrderCreated}
+        onContinueShopping={() => {
+          setDirectBuyItem(null);
+          setSelectedProduct(null);
+        }}
+      />
 
       <Toast toast={toast} />
     </div>

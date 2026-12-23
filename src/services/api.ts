@@ -33,18 +33,17 @@ async function postToSheet<T = { status: string; message?: string }>(
   }
 
   const text = await response.text();
+  let parsed: { status?: string; message?: string };
   try {
-    const parsed = JSON.parse(text) as { status?: string; message?: string };
-    if (parsed.status && parsed.status !== "success") {
-      throw new Error(parsed.message || "Google Sheet rejected the request.");
-    }
-    return parsed as T;
-  } catch (err) {
-    if (err instanceof Error && err.message.includes("Google Sheet")) {
-      throw err;
-    }
+    parsed = JSON.parse(text) as { status?: string; message?: string };
+  } catch {
     return { status: "success" } as T;
   }
+
+  if (parsed.status && parsed.status !== "success") {
+    throw new Error(parsed.message || "Google Sheet rejected the request.");
+  }
+  return parsed as T;
 }
 
 async function fetchProductsWithMode(
@@ -239,15 +238,17 @@ export async function createOrder(
 ): Promise<string> {
   const serializedItems = items.map((item) => ({
     id: item.product.id,
-    name: item.product.name,
-    option: item.selectedOption || "",
-    quantity: item.quantity,
-    unitPrice: item.product.effectivePrice ?? 0,
+    name: item.selectedOption?.trim()
+      ? `${item.product.name} - ${item.selectedOption.trim()}`
+      : item.product.name,
+    qty: item.quantity,
+    price: item.product.effectivePrice ?? 0,
   }));
 
   const result = await postToSheet<ApiOrderCreateResponse>({
     action: "createOrder",
     customerName: customer.name.trim(),
+    customerEmail: (customer.email ?? "").trim(),
     phone: customer.phone.trim(),
     address: customer.address.trim(),
     items: serializedItems,
@@ -255,11 +256,13 @@ export async function createOrder(
   });
 
   const returnedId =
-    result.orderId ||
-    result.id ||
-    result.data?.orderId ||
-    result.data?.id ||
-    `ZD-${Date.now().toString().slice(-6)}`;
+    result.orderId || result.id || result.data?.orderId || result.data?.id;
+
+  if (!returnedId) {
+    throw new Error(
+      result.message || "Order could not be saved — no Order ID returned."
+    );
+  }
 
   return String(returnedId);
 }

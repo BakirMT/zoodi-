@@ -404,6 +404,17 @@ export function calculateCartTotals(items: CartItem[]): {
   };
 }
 
+/**
+ * Validates a 10-digit Indian mobile number.
+ * Strips spaces/dashes/punctuation and allows an optional leading 91/+91 country code.
+ */
+export function validateIndianPhone(phone: string): boolean {
+  const digits = phone.replace(/\D/g, "");
+  const local =
+    digits.length === 12 && digits.startsWith("91") ? digits.slice(2) : digits;
+  return /^[6-9]\d{9}$/.test(local);
+}
+
 export function buildWhatsAppOrderUrl(
   items: CartItem[],
   customer?: Partial<CustomerDetails>,
@@ -411,32 +422,43 @@ export function buildWhatsAppOrderUrl(
 ): string {
   const totals = calculateCartTotals(items);
   const lines: string[] = [
-    `Hello *${CONFIG.STORE_NAME}*! I would like to place an order:`,
-    ...(orderId ? [`*Order ID: ${orderId}*`] : []),
+    `New Order - ${CONFIG.STORE_NAME}`,
+    `Order ID: ${orderId || "N/A"}`,
     "",
   ];
 
-  items.forEach((item, index) => {
+  if (items.length === 1) {
+    const item = items[0];
     const unit = item.product.effectivePrice;
-    const lineTotal = unit !== null ? formatINR(unit * item.quantity) : "—";
-    const optionPart = item.selectedOption ? ` | Option: ${item.selectedOption}` : "";
     lines.push(
-      `${index + 1}. *${item.product.name}*`,
-      `   ID: ${item.product.id}${optionPart}`,
-      `   Qty: ${item.quantity} × ${formatINR(unit)} = ${lineTotal}`
+      `Product: ${item.product.name} (${item.product.id})`,
+      `Option/Size: ${item.selectedOption?.trim() || "N/A"}`,
+      `Quantity: ${item.quantity}`,
+      `Price: ${unit !== null ? `${formatINR(unit)} x${item.quantity}` : "—"}`,
+      `Total Amount: ${formatINR(totals.total)}`
     );
-  });
+  } else {
+    items.forEach((item, index) => {
+      const unit = item.product.effectivePrice;
+      lines.push(
+        `Product ${index + 1}: ${item.product.name} (${item.product.id})`,
+        `Option/Size: ${item.selectedOption?.trim() || "N/A"}`,
+        `Quantity: ${item.quantity}`,
+        `Price: ${unit !== null ? `${formatINR(unit)} x${item.quantity}` : "—"}`,
+        ""
+      );
+    });
+    lines.push(`Total Amount: ${formatINR(totals.total)}`);
+  }
 
-  lines.push("");
-  lines.push(`Subtotal: ${formatINR(totals.subtotal)}`);
-  lines.push(`Delivery: FREE`);
-  lines.push(`*Total Amount: ${formatINR(totals.total)}*`);
-
-  lines.push("");
-  lines.push("*Delivery Details:*");
-  lines.push(`Name: ${customer?.name?.trim() || "(Please enter)"}`);
-  lines.push(`Phone: ${customer?.phone?.trim() || "(Please enter)"}`);
-  lines.push(`Address: ${customer?.address?.trim() || "(Please enter)"}`);
+  lines.push(
+    "",
+    "Customer Details:",
+    `Name: ${customer?.name?.trim() || "N/A"}`,
+    `Phone: ${customer?.phone?.trim() || "N/A"}`,
+    `Email: ${customer?.email?.trim() || "N/A"}`,
+    `Address: ${customer?.address?.trim() || "N/A"}`
+  );
 
   const text = encodeURIComponent(lines.join("\n"));
   return `https://wa.me/${CONFIG.WHATSAPP_NUMBER}?text=${text}`;

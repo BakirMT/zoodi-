@@ -17,6 +17,7 @@ import {
   parsePublishStatus,
   parseTags,
   toggleProductTag,
+  validateIndianPhone,
 } from "./productUtils";
 
 test("parseImageUrls filters invalid placeholders like 'n' and splits commas", () => {
@@ -181,14 +182,70 @@ test("calculateCartTotals and buildWhatsAppOrderUrl generate accurate checkout d
   assert.equal(totals.hasUnpricedItems, false);
   assert.equal(formatINR(totals.total), "₹2,099");
 
-  const url = buildWhatsAppOrderUrl(cart, { name: "Arjun" }, "ZD-ORD-99");
+  const url = buildWhatsAppOrderUrl(
+    cart,
+    {
+      name: "Arjun",
+      phone: "9876543210",
+      email: "arjun@example.com",
+      address: "12 MG Road, Kochi 682001",
+    },
+    "ORD-123456"
+  );
   const decoded = decodeURIComponent(url);
   assert.ok(url.startsWith("https://wa.me/918943182858?text="));
-  assert.ok(decoded.includes("Order ID: ZD-ORD-99"));
-  assert.ok(decoded.includes("ZD-FSH-001"));
-  assert.ok(decoded.includes("Option: L"));
+  assert.ok(decoded.includes("New Order - ZOODI Collection"));
+  assert.ok(decoded.includes("Order ID: ORD-123456"));
+  assert.ok(decoded.includes("Product 1: ZOODI Oversized T-Shirt (ZD-FSH-001)"));
+  assert.ok(decoded.includes("Option/Size: L"));
+  assert.ok(decoded.includes("Price: ₹400 x2"));
   assert.ok(decoded.includes("Total Amount: ₹2,099"));
+  assert.ok(decoded.includes("Customer Details:"));
   assert.ok(decoded.includes("Name: Arjun"));
+  assert.ok(decoded.includes("Phone: 9876543210"));
+  assert.ok(decoded.includes("Email: arjun@example.com"));
+  assert.ok(decoded.includes("Address: 12 MG Road, Kochi 682001"));
+
+  const singleUrl = buildWhatsAppOrderUrl(
+    [{ product: tee, quantity: 2, selectedOption: "L" }],
+    {
+      name: "Meera",
+      phone: "9876543210",
+      email: "",
+      address: "Flat 4B, Calicut 673001",
+    },
+    "ORD-654321"
+  );
+  const singleDecoded = decodeURIComponent(singleUrl);
+  assert.equal(
+    singleDecoded.split("?text=")[1],
+    [
+      "New Order - ZOODI Collection",
+      "Order ID: ORD-654321",
+      "",
+      "Product: ZOODI Oversized T-Shirt (ZD-FSH-001)",
+      "Option/Size: L",
+      "Quantity: 2",
+      "Price: ₹400 x2",
+      "Total Amount: ₹800",
+      "",
+      "Customer Details:",
+      "Name: Meera",
+      "Phone: 9876543210",
+      "Email: N/A",
+      "Address: Flat 4B, Calicut 673001",
+    ].join("\n")
+  );
+});
+
+test("validateIndianPhone accepts valid 10-digit Indian mobiles and rejects invalid values", () => {
+  assert.equal(validateIndianPhone("9876543210"), true);
+  assert.equal(validateIndianPhone("+91 98765 43210"), true);
+  assert.equal(validateIndianPhone("918943182858"), true);
+  assert.equal(validateIndianPhone("12345"), false);
+  assert.equal(validateIndianPhone("5876543210"), false);
+  assert.equal(validateIndianPhone("98765432101"), false);
+  assert.equal(validateIndianPhone(""), false);
 });
 
 test("parseTags trims, deduplicates case-insensitively, and canonicalizes homepage tags", () => {

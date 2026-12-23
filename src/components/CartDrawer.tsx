@@ -1,30 +1,23 @@
-import { useEffect, useState } from "react";
-import {
-  CheckCircle2,
-  ChevronLeft,
-  Loader2,
-  Minus,
-  Plus,
-  ShoppingBag,
-  Trash2,
-  X,
-} from "lucide-react";
-import { createOrder } from "../services/api";
+import { useState } from "react";
+import { ChevronLeft, Minus, Plus, ShoppingBag, Trash2 } from "lucide-react";
 import type { CartItem, CustomerDetails } from "../types";
-import {
-  buildWhatsAppOrderUrl,
-  calculateCartTotals,
-  formatINR,
-} from "../utils/productUtils";
+import { calculateCartTotals, formatINR } from "../utils/productUtils";
+import { CheckoutModal } from "./CheckoutModal";
 import { ProductVisual } from "./ProductVisual";
 import { WhatsAppIcon } from "./WhatsAppIcon";
 
 interface CartDrawerProps {
   items: CartItem[];
   initialCustomerDetails: CustomerDetails;
+  userEmail?: string;
+  savedAddresses?: string[];
   onOrderCreated: (orderId: string, customer: CustomerDetails) => void;
   onBack: () => void;
-  onUpdateQty: (productId: string, selectedOption: string | undefined, delta: number) => void;
+  onUpdateQty: (
+    productId: string,
+    selectedOption: string | undefined,
+    delta: number
+  ) => void;
   onRemoveItem: (productId: string, selectedOption: string | undefined) => void;
   onClearAll: () => void;
   onContinueShopping: () => void;
@@ -33,6 +26,8 @@ interface CartDrawerProps {
 export function CartDrawer({
   items,
   initialCustomerDetails,
+  userEmail = "",
+  savedAddresses = [],
   onOrderCreated,
   onBack,
   onUpdateQty,
@@ -41,85 +36,8 @@ export function CartDrawer({
   onContinueShopping,
 }: CartDrawerProps) {
   const [checkoutOpen, setCheckoutOpen] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
-  const [formError, setFormError] = useState("");
-  const [createdOrder, setCreatedOrder] = useState<{
-    orderId: string;
-    whatsAppUrl: string;
-  } | null>(null);
-
-  const [customer, setCustomer] = useState<CustomerDetails>(
-    initialCustomerDetails
-  );
-
-  useEffect(() => {
-    setCustomer((prev) => ({
-      name: prev.name || initialCustomerDetails.name,
-      phone: prev.phone || initialCustomerDetails.phone,
-      address: prev.address || initialCustomerDetails.address,
-    }));
-  }, [initialCustomerDetails]);
 
   const totals = calculateCartTotals(items);
-
-  const openCheckoutModal = () => {
-    setFormError("");
-    setCreatedOrder(null);
-    setCheckoutOpen(true);
-  };
-
-  const handleCheckoutSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const name = customer.name.trim();
-    const phone = customer.phone.trim();
-    const address = customer.address.trim();
-
-    if (!name) {
-      setFormError("Please enter your full name.");
-      return;
-    }
-    if (phone.replace(/\D/g, "").length < 10) {
-      setFormError("Please enter a valid 10-digit phone number.");
-      return;
-    }
-    if (!address) {
-      setFormError("Please enter your delivery address.");
-      return;
-    }
-
-    setSubmitting(true);
-    setFormError("");
-
-    try {
-      const orderId = await createOrder(
-        { name, phone, address },
-        items,
-        totals.total
-      );
-      onOrderCreated(orderId, { name, phone, address });
-      const whatsAppUrl = buildWhatsAppOrderUrl(
-        items,
-        { name, phone, address },
-        orderId
-      );
-      setCreatedOrder({ orderId, whatsAppUrl });
-    } catch (err) {
-      setFormError(
-        err instanceof Error
-          ? err.message
-          : "Could not save your order. Please try again."
-      );
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleFinishOrder = () => {
-    setCheckoutOpen(false);
-    setCreatedOrder(null);
-    onClearAll();
-    onContinueShopping();
-  };
 
   return (
     <section
@@ -287,12 +205,12 @@ export function CartDrawer({
             )}
           </div>
 
-          {/* Primary WhatsApp Order Button -> opens Checkout Modal */}
+          {/* Primary WhatsApp Order Button -> opens shared CheckoutModal */}
           <div className="space-y-2.5 pt-1">
             <button
               type="button"
               data-testid="open-checkout-modal-btn"
-              onClick={openCheckoutModal}
+              onClick={() => setCheckoutOpen(true)}
               className="w-full h-13 rounded-xl bg-[#009B9E] hover:bg-[#007F82] active:scale-[0.99] text-white text-sm sm:text-base font-bold inline-flex items-center justify-center gap-2 shadow-md shadow-[#009B9E]/20 transition cursor-pointer"
             >
               <WhatsAppIcon className="w-5 h-5" />
@@ -310,176 +228,22 @@ export function CartDrawer({
         </div>
       )}
 
-      {/* Quick Checkout Modal */}
-      {checkoutOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Customer checkout details"
-          className="fixed inset-0 z-50 flex items-center justify-center p-4"
-        >
-          <div
-            className="fixed inset-0 bg-[#132238]/55 backdrop-blur-xs"
-            onClick={() => !submitting && setCheckoutOpen(false)}
-            aria-hidden="true"
-          />
-
-          <div className="relative z-10 w-full max-w-md bg-white rounded-3xl shadow-2xl border border-[#E2E8F0] overflow-hidden">
-            <div className="px-5 py-4 border-b border-[#E2E8F0] flex items-center justify-between">
-              <h2 className="text-base font-bold text-[#132238]">
-                {createdOrder ? "Order Logged!" : "Delivery Details"}
-              </h2>
-              <button
-                type="button"
-                disabled={submitting}
-                onClick={() => setCheckoutOpen(false)}
-                aria-label="Close checkout dialog"
-                className="w-8 h-8 rounded-full flex items-center justify-center text-slate-500 hover:bg-slate-100 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {createdOrder ? (
-              <div className="p-6 text-center space-y-4">
-                <div className="w-14 h-14 mx-auto rounded-2xl bg-[#E6F6F6] text-[#009B9E] flex items-center justify-center">
-                  <CheckCircle2 className="w-8 h-8" />
-                </div>
-                <div className="space-y-1">
-                  <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                    Order ID
-                  </p>
-                  <p className="text-xl font-extrabold text-[#132238] tabular-nums">
-                    {createdOrder.orderId}
-                  </p>
-                  <p className="text-sm text-slate-600 pt-1">
-                    Your order has been saved. Tap below to send it directly to ZOODI on WhatsApp.
-                  </p>
-                </div>
-
-                <a
-                  data-testid="whatsapp-order-link"
-                  href={createdOrder.whatsAppUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="w-full h-12 rounded-xl bg-[#009B9E] hover:bg-[#007F82] text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition"
-                >
-                  <WhatsAppIcon className="w-5 h-5" />
-                  <span>Send Order on WhatsApp</span>
-                </a>
-
-                <button
-                  type="button"
-                  onClick={handleFinishOrder}
-                  className="w-full h-10 text-xs font-semibold text-slate-600 hover:text-[#132238] cursor-pointer"
-                >
-                  Clear Cart &amp; Continue Shopping
-                </button>
-              </div>
-            ) : (
-              <form onSubmit={(e) => void handleCheckoutSubmit(e)} className="p-5 space-y-3.5">
-                <p className="text-xs text-slate-500">
-                  Enter your delivery information to log your order and generate your Order ID for WhatsApp confirmation.
-                </p>
-
-                <div>
-                  <label
-                    htmlFor="checkout-name"
-                    className="block text-xs font-semibold text-slate-700 mb-1"
-                  >
-                    Customer Name *
-                  </label>
-                  <input
-                    id="checkout-name"
-                    type="text"
-                    required
-                    value={customer.name}
-                    onChange={(e) =>
-                      setCustomer((prev) => ({ ...prev, name: e.target.value }))
-                    }
-                    placeholder="Enter your full name"
-                    className="w-full h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm focus:outline-none focus:ring-2 focus:ring-[#009B9E]"
-                  />
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="checkout-phone"
-                    className="block text-xs font-semibold text-slate-700 mb-1"
-                  >
-                    Phone Number *
-                  </label>
-                  <input
-                    id="checkout-phone"
-                    type="tel"
-                    required
-                    value={customer.phone}
-                    onChange={(e) =>
-                      setCustomer((prev) => ({ ...prev, phone: e.target.value }))
-                    }
-                    placeholder="+91 XXXXX XXXXX"
-                    className="w-full h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-[#009B9E]"
-                  />
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="checkout-address"
-                    className="block text-xs font-semibold text-slate-700 mb-1"
-                  >
-                    Delivery Address *
-                  </label>
-                  <textarea
-                    id="checkout-address"
-                    rows={3}
-                    required
-                    value={customer.address}
-                    onChange={(e) =>
-                      setCustomer((prev) => ({
-                        ...prev,
-                        address: e.target.value,
-                      }))
-                    }
-                    placeholder="House / Street, City, State, Pincode"
-                    className="w-full px-3 py-2 rounded-xl border border-[#CBD5E1] text-sm focus:outline-none focus:ring-2 focus:ring-[#009B9E] resize-none"
-                  />
-                </div>
-
-                {formError && (
-                  <p
-                    role="alert"
-                    className="text-xs font-semibold text-[#E11D5A] bg-rose-50 border border-rose-200 rounded-lg px-3 py-2"
-                  >
-                    {formError}
-                  </p>
-                )}
-
-                <div className="flex items-center justify-between text-sm font-bold text-[#132238] pt-1 border-t border-[#E2E8F0]">
-                  <span>Total Payable</span>
-                  <span className="tabular-nums">{formatINR(totals.total)}</span>
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="w-full h-12 rounded-xl bg-[#132238] hover:bg-[#1C3150] disabled:opacity-60 text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition cursor-pointer"
-                >
-                  {submitting ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <WhatsAppIcon className="w-4 h-4" />
-                  )}
-                  <span>
-                    {submitting
-                      ? "Logging Order..."
-                      : "Confirm Order & Continue to WhatsApp"}
-                  </span>
-                </button>
-              </form>
-            )}
-          </div>
-        </div>
-      )}
+      <CheckoutModal
+        open={checkoutOpen}
+        mode="cart"
+        items={items}
+        initialCustomerDetails={initialCustomerDetails}
+        userEmail={userEmail}
+        savedAddresses={savedAddresses}
+        onClose={() => setCheckoutOpen(false)}
+        onOrderCreated={onOrderCreated}
+        onUpdateCartQty={onUpdateQty}
+        onClearCartAfterOrder={onClearAll}
+        onContinueShopping={() => {
+          setCheckoutOpen(false);
+          onContinueShopping();
+        }}
+      />
     </section>
   );
 }

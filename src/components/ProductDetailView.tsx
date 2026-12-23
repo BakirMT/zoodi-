@@ -7,7 +7,7 @@ import {
   Share2,
 } from "lucide-react";
 import type { Product } from "../types";
-import { buildWhatsAppProductUrl, formatINR } from "../utils/productUtils";
+import { formatINR } from "../utils/productUtils";
 import { ProductVisual } from "./ProductVisual";
 import { WhatsAppIcon } from "./WhatsAppIcon";
 
@@ -17,6 +17,7 @@ interface ProductDetailViewProps {
   onClose: () => void;
   onToggleFavorite: (productId: string) => void;
   onAddToCart: (product: Product, selectedOption?: string) => void;
+  onBuyNow: (product: Product, selectedOption?: string) => void;
   onShare: (product: Product) => void;
 }
 
@@ -26,6 +27,7 @@ export function ProductDetailView({
   onClose,
   onToggleFavorite,
   onAddToCart,
+  onBuyNow,
   onShare,
 }: ProductDetailViewProps) {
   const [activeIndex, setActiveIndex] = useState(0);
@@ -78,8 +80,6 @@ export function ProductDetailView({
     if (delta < -45) goNext();
     touchStartX.current = null;
   };
-
-  const whatsAppUrl = buildWhatsAppProductUrl(product, selectedOption);
 
   return (
     <div
@@ -326,15 +326,15 @@ export function ProductDetailView({
                 >
                   Add to Cart
                 </button>
-                <a
-                  href={whatsAppUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="h-12 rounded-xl bg-[#009B9E] hover:bg-[#007F82] text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition active:scale-[0.98]"
+                <button
+                  type="button"
+                  disabled={!product.inStock}
+                  onClick={() => onBuyNow(product, selectedOption)}
+                  className="h-12 rounded-xl bg-[#009B9E] hover:bg-[#007F82] disabled:opacity-50 text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition active:scale-[0.98] cursor-pointer disabled:cursor-not-allowed"
                 >
                   <WhatsAppIcon className="w-4 h-4" />
                   <span>Buy on WhatsApp</span>
-                </a>
+                </button>
               </div>
 
               {/* Dynamic Specifications Grid */}
@@ -374,15 +374,15 @@ export function ProductDetailView({
           >
             Add to Cart
           </button>
-          <a
-            href={whatsAppUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="h-12 rounded-xl bg-[#009B9E] hover:bg-[#007F82] text-white text-sm font-bold inline-flex items-center justify-center gap-1.5 transition active:scale-[0.98]"
+          <button
+            type="button"
+            disabled={!product.inStock}
+            onClick={() => onBuyNow(product, selectedOption)}
+            className="h-12 rounded-xl bg-[#009B9E] hover:bg-[#007F82] disabled:bg-slate-200 disabled:text-slate-400 text-white text-sm font-bold inline-flex items-center justify-center gap-1.5 transition active:scale-[0.98] cursor-pointer disabled:cursor-not-allowed"
           >
             <WhatsAppIcon className="w-4 h-4" />
             <span>Buy on WhatsApp</span>
-          </a>
+          </button>
         </div>
       </div>
     </div>
