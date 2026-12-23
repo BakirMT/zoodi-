@@ -3,13 +3,13 @@
  * strictly live from the network while enabling PWA installability.
  */
 
-const STATIC_CACHE = "zoodi-static-v1";
+const STATIC_CACHE = "zoodi-static-v2";
 const STATIC_ASSETS = [
   "/manifest.json",
   "/favicon.svg",
+  "/favicon.png",
   "/icons/icon-192.png",
   "/icons/icon-512.png",
-  "/icons/icon.svg",
 ];
 
 const NEVER_CACHE_HOSTS = [
