@@ -21,7 +21,6 @@ import { AdminDashboard } from "./components/AdminDashboard";
 import { BottomNav } from "./components/BottomNav";
 import { CartDrawer } from "./components/CartDrawer";
 import { CategoryBar } from "./components/CategoryBar";
-import { CategoryDrawer } from "./components/CategoryDrawer";
 import { CheckoutModal } from "./components/CheckoutModal";
 import { Header } from "./components/Header";
 import { HeroBanner } from "./components/HeroBanner";
@@ -102,7 +101,6 @@ export default function App() {
   const [activeView, setActiveView] = useState<AppView>(() =>
     isAdminRoute(window.location.pathname) ? "admin" : "home"
   );
-  const [menuOpen, setMenuOpen] = useState(false);
 
   const [user, setUser] = useState<FirebaseUser | null>(null);
   const [authReady, setAuthReady] = useState(false);
@@ -463,6 +461,22 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   }, []);
 
+  const handleLogoClick = useCallback(() => {
+    setSelectedCategory("All");
+    setSearchQuery("");
+    handleNavigate("home");
+  }, [handleNavigate]);
+
+  const handleOpenWishlist = useCallback(() => {
+    handleNavigate("profile");
+    window.setTimeout(() => {
+      const el = document.getElementById("saved-favorites");
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    }, 80);
+  }, [handleNavigate]);
+
   const handleFocusSearch = useCallback(() => {
     handleNavigate("home");
     window.setTimeout(() => {
@@ -513,9 +527,11 @@ export default function App() {
       <Header
         activeView={activeView}
         cartCount={cartTotals.itemCount}
+        favoriteCount={favorites.length}
         user={user}
-        onOpenMenu={() => setMenuOpen(true)}
         onNavigate={handleNavigate}
+        onOpenWishlist={handleOpenWishlist}
+        onLogoClick={handleLogoClick}
       />
 
       <main className="flex-1 w-full">
@@ -830,15 +846,6 @@ export default function App() {
         cartCount={cartTotals.itemCount}
         onNavigate={handleNavigate}
         onFocusSearch={handleFocusSearch}
-      />
-
-      <CategoryDrawer
-        open={menuOpen}
-        selectedCategory={selectedCategory}
-        favoriteCount={favorites.length}
-        onClose={() => setMenuOpen(false)}
-        onSelectCategory={(cat) => setSelectedCategory(cat)}
-        onNavigate={handleNavigate}
       />
 
       {selectedProduct && (

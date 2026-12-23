@@ -407,11 +407,11 @@ export function ProfileView({
               src={user.photoURL}
               alt={user.displayName || "Customer avatar"}
               referrerPolicy="no-referrer"
-              className="w-14 h-14 rounded-2xl object-cover border border-[#E2E8F0] shrink-0"
+              className="w-14 h-14 rounded-full object-cover border border-[#E2E8F0] shrink-0"
             />
           ) : (
-            <div className="w-14 h-14 rounded-2xl bg-[#132238] text-white font-bold text-lg flex items-center justify-center shrink-0">
-              {initials}
+            <div className="w-14 h-14 rounded-full bg-slate-900 text-white font-semibold text-base flex items-center justify-center shrink-0">
+              {initials || <UserIcon className="w-6 h-6" aria-hidden="true" />}
             </div>
           )}
           <div className="min-w-0">
@@ -573,7 +573,10 @@ export function ProfileView({
       </div>
 
       {/* Saved Favorites */}
-      <div className="bg-white rounded-2xl border border-[#E2E8F0] p-4 sm:p-5 space-y-3">
+      <div
+        id="saved-favorites"
+        className="bg-white rounded-2xl border border-[#E2E8F0] p-4 sm:p-5 space-y-3 scroll-mt-20"
+      >
         <div className="flex items-center gap-2">
           <Heart className="w-4 h-4 text-[#E11D5A]" aria-hidden="true" />
           <h2 className="text-sm font-bold text-[#132238]">

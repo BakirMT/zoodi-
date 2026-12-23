@@ -12,7 +12,7 @@ export const CONFIG = {
   ADMIN_PIN: "1234",
   ADMIN_PASSWORD: "1234",
   WHATSAPP_NUMBER: "918943182858",
-  LOGO_URL: "/assets/aistudio/image_4abea4b9.png",
+  LOGO_URL: "/assets/aistudio/lo_ee4f8e2b.png",
   STORE_NAME: "ZOODI Collection",
   CURRENCY_SYMBOL: "₹",
 } as const;

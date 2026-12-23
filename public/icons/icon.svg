@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="ZOODI Collection">
+  <rect width="512" height="512" fill="#FFFFFF"/>
+  <!-- Simplified ZOODI geometric "Z" emblem (no tiny dots), centered with safe padding -->
+  <g transform="translate(88, 84) scale(0.675)">
+    <!-- Teal diagonal Z ribbon with top bar and clean circular cutout -->
+    <path d="M 274 44 L 418 44 L 418 104 A 72 72 0 0 0 364 244 L 204 420 L 106 420 L 106 376 L 274 44 Z" fill="#0D9488"/>
+    <!-- Top-left Amber capsule -->
+    <rect x="116" y="44" width="144" height="108" rx="54" fill="#F59E0B"/>
+    <!-- Right Amber circle tucked into the circular cutout -->
+    <circle cx="404" cy="174" r="56" fill="#F59E0B"/>
+    <!-- Middle-left Magenta rounded square with crisp white gap -->
+    <rect x="44" y="206" width="142" height="140" rx="26" fill="#E11D64" stroke="#FFFFFF" stroke-width="10"/>
+    <!-- Bottom-left Coral arch -->
+    <path d="M 48 476 L 48 424 A 67 67 0 0 1 182 424 L 182 476 Z" fill="#F26B4E"/>
+    <!-- Bottom-center Deep Navy leaf -->
+    <path d="M 204 476 C 202 422 230 386 286 374 C 288 426 260 466 204 476 Z" fill="#1E2B45"/>
+    <!-- Bottom-right Magenta leaf -->
+    <path d="M 288 476 C 296 402 342 358 442 348 C 436 424 388 472 288 476 Z" fill="#E11D64"/>
+  </g>
+</svg>

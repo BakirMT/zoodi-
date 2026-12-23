@@ -17,6 +17,7 @@ import {
 } from "../utils/productUtils";
 import { ProductVisual } from "./ProductVisual";
 import { WhatsAppIcon } from "./WhatsAppIcon";
+import { ZoodiLogo } from "./ZoodiLogo";
 
 interface CheckoutModalProps {
   open: boolean;
@@ -285,8 +286,11 @@ export function CheckoutModal({
               className="p-5 sm:p-6 space-y-5"
             >
               <div className="text-center space-y-2">
-                <div className="w-14 h-14 mx-auto rounded-2xl bg-[#E6F6F6] text-[#009B9E] flex items-center justify-center">
-                  <CheckCircle2 className="w-8 h-8" />
+                <div className="flex justify-center pb-1">
+                  <ZoodiLogo className="h-7 sm:h-8" />
+                </div>
+                <div className="w-12 h-12 mx-auto rounded-2xl bg-[#E6F6F6] text-[#009B9E] flex items-center justify-center">
+                  <CheckCircle2 className="w-7 h-7" />
                 </div>
                 <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
                   Order ID

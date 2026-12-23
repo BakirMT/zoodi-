@@ -9,13 +9,21 @@ export function getUserInitials(
   displayName?: string | null,
   email?: string | null
 ): string {
-  const source = (displayName || email || "ZC").trim();
-  if (!source) return "ZC";
-  if (source.includes(" ")) {
-    const parts = source.split(/\s+/).filter(Boolean);
-    return `${parts[0][0] ?? ""}${parts[1][0] ?? ""}`.toUpperCase();
+  const cleanName = (displayName ?? "").trim();
+  if (cleanName) {
+    const parts = cleanName.split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) {
+      return `${parts[0][0] ?? ""}${parts[parts.length - 1][0] ?? ""}`.toUpperCase();
+    }
+    return parts[0].slice(0, 2).toUpperCase();
   }
-  return source.slice(0, 2).toUpperCase();
+
+  const cleanEmail = (email ?? "").trim();
+  if (cleanEmail) {
+    return cleanEmail[0].toUpperCase();
+  }
+
+  return "";
 }
 
 export function buildProfileStorageKey(uid: string): string {

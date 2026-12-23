@@ -17,11 +17,14 @@ test("isAdminRoute detects /admin with optional trailing slash or casing", () =>
   assert.equal(isAdminRoute("/products"), false);
 });
 
-test("getUserInitials extracts clean two-letter initials", () => {
+test("getUserInitials computes dynamic initials without hardcoded fallback", () => {
   assert.equal(getUserInitials("Arjun Nair", "a@example.com"), "AN");
+  assert.equal(getUserInitials("  Mohammed   Bakir   Malik  ", "m@example.com"), "MM");
   assert.equal(getUserInitials("Zoodi", "z@example.com"), "ZO");
-  assert.equal(getUserInitials(null, "bakir@zoodi.in"), "BA");
-  assert.equal(getUserInitials("", ""), "ZC");
+  assert.equal(getUserInitials("A", "a@example.com"), "A");
+  assert.equal(getUserInitials(null, "bakir@zoodi.in"), "B");
+  assert.equal(getUserInitials("   ", "arjun@example.com"), "A");
+  assert.equal(getUserInitials("", ""), "");
 });
 
 test("mapFirebaseAuthError returns human-friendly messages", () => {
