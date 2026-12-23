@@ -27,6 +27,7 @@ import {
   mapFirebaseAuthError,
 } from "../utils/authUtils";
 import { formatINR } from "../utils/productUtils";
+import { InstallAppCard } from "./InstallAppCard";
 import { ProductVisual } from "./ProductVisual";
 
 interface ProfileViewProps {
@@ -200,7 +201,7 @@ export function ProfileView({
     return (
       <section
         aria-label="Customer sign in"
-        className="max-w-md mx-auto px-4 pt-6 pb-28 md:pb-14"
+        className="max-w-md mx-auto px-4 pt-6 pb-28 md:pb-14 space-y-4"
       >
         <div className="bg-white rounded-3xl border border-[#E2E8F0] shadow-sm p-6 sm:p-8 space-y-5">
           <div className="text-center space-y-2">
@@ -387,6 +388,8 @@ export function ProfileView({
             <span>Continue with Google</span>
           </button>
         </div>
+
+        <InstallAppCard />
       </section>
     );
   }
@@ -433,6 +436,8 @@ export function ProfileView({
           <span>Sign Out</span>
         </button>
       </div>
+
+      <InstallAppCard />
 
       {/* Saved Delivery Details + Order History */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">

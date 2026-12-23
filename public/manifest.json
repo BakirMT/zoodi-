@@ -2,12 +2,12 @@
   "id": "/",
   "name": "ZOODI Collection",
   "short_name": "ZOODI",
-  "description": "Shop ZOODI Collection streetwear, perfumes, footwear, accessories, electronics, and home essentials with instant WhatsApp ordering.",
+  "description": "Shop curated fashion, perfume, footwear, accessories, electronics, and home living.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "theme_color": "#FFFFFF",
-  "background_color": "#FFFFFF",
+  "theme_color": "#0d9488",
+  "background_color": "#ffffff",
   "icons": [
     {
       "src": "/icons/icon-192.png",
