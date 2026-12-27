@@ -10,6 +10,7 @@ import {
   RefreshCw,
   Search,
   Shirt,
+  SlidersHorizontal,
   Sparkles,
   Star,
   Watch,
@@ -21,36 +22,61 @@ import { AdminDashboard } from "./components/AdminDashboard";
 import { BottomNav } from "./components/BottomNav";
 import { CartDrawer } from "./components/CartDrawer";
 import { CategoryBar } from "./components/CategoryBar";
+import { CategoryDrillDown } from "./components/CategoryDrillDown";
 import { CheckoutModal } from "./components/CheckoutModal";
+import {
+  FilterDrawer,
+  type AppliedCatalogFilters,
+} from "./components/FilterDrawer";
 import { Header } from "./components/Header";
 import { HeroBanner } from "./components/HeroBanner";
+import { PolicyModal, type PolicyModalType } from "./components/PolicyModal";
 import { ProductCard, ProductCardSkeleton } from "./components/ProductCard";
-import { ProductDetailView } from "./components/ProductDetailView";
+import {
+  ProductDetailView,
+  type SelectedVariant,
+} from "./components/ProductDetailView";
 import { ProfileView } from "./components/ProfileView";
 import { Toast } from "./components/Toast";
+import {
+  loadSavedAddresses,
+  removeSavedAddress,
+  setDefaultSavedAddress,
+  upsertSavedAddress,
+} from "./services/addressService";
 import {
   fetchSettings,
   fetchStorefrontProducts,
   saveSettings,
 } from "./services/api";
+import {
+  initOneSignalOnce,
+  logoutOneSignal,
+  syncOneSignalEmail,
+} from "./services/oneSignal";
 import type {
   AppView,
   CartItem,
   CustomerDetails,
   Product,
+  SavedAddress,
   StorefrontSettings,
   ToastMessage,
 } from "./types";
 import { buildProfileStorageKey, isAdminRoute } from "./utils/authUtils";
 import {
+  applyCatalogFilters,
   calculateCartTotals,
-  filterProducts,
   filterPublishedProducts,
+  getCartLineKey,
   getPopulatedHomepageSections,
   type HomepageSectionTag,
+  type ProductSortOption,
 } from "./utils/productUtils";
 import {
   DEFAULT_STOREFRONT_SETTINGS,
+  getSubCategoriesForSection,
+  isThreeLevelCategory,
   normalizeStorefrontSettings,
 } from "./utils/settingsUtils";
 
@@ -121,6 +147,25 @@ export default function App() {
   });
 
   const [selectedCategory, setSelectedCategory] = useState<string>("All");
+  const [selectedFashionSection, setSelectedFashionSection] =
+    useState<string>("");
+  const [selectedSubCategories, setSelectedSubCategories] = useState<string[]>(
+    []
+  );
+  const [selectedSleeveTypes, setSelectedSleeveTypes] = useState<string[]>([]);
+  const [selectedFitTypes, setSelectedFitTypes] = useState<string[]>([]);
+  const [selectedBrands, setSelectedBrands] = useState<string[]>([]);
+  const [selectedConcentrations, setSelectedConcentrations] = useState<
+    string[]
+  >([]);
+  const [selectedGenders, setSelectedGenders] = useState<string[]>([]);
+  const [selectedPerfumeKeywords, setSelectedPerfumeKeywords] = useState<
+    string[]
+  >([]);
+  const [selectedTags, setSelectedTags] = useState<HomepageSectionTag[]>([]);
+  const [inStockOnly, setInStockOnly] = useState(false);
+  const [sortBy, setSortBy] = useState<ProductSortOption>("default");
+  const [filterDrawerOpen, setFilterDrawerOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [directBuyItem, setDirectBuyItem] = useState<CartItem | null>(null);
@@ -137,6 +182,9 @@ export default function App() {
   const [customerDetails, setCustomerDetails] = useState<CustomerDetails>(
     () => loadJson<CustomerDetails>(GUEST_PROFILE_KEY, EMPTY_DETAILS)
   );
+  const [savedAddresses, setSavedAddresses] = useState<SavedAddress[]>([]);
+  const [activePolicyModal, setActivePolicyModal] =
+    useState<PolicyModalType | null>(null);
   const [adminUnlocked, setAdminUnlocked] = useState(false);
 
   const [toast, setToast] = useState<ToastMessage | null>(null);
@@ -145,6 +193,7 @@ export default function App() {
   const catalogSectionRef = useRef<HTMLDivElement | null>(null);
   const catalogRequestIdRef = useRef(0);
   const prevViewRef = useRef<AppView>(activeView);
+  const hadAuthUserRef = useRef(false);
 
   const showToast = useCallback((type: ToastMessage["type"], text: string) => {
     if (toastTimerRef.current !== null) {
@@ -156,7 +205,12 @@ export default function App() {
     }, 3000);
   }, []);
 
-  // Listen for Firebase auth state
+  // Initialize OneSignal Web Push SDK safely once (no-op if VITE_ONESIGNAL_APP_ID is unset)
+  useEffect(() => {
+    initOneSignalOnce();
+  }, []);
+
+  // Listen for Firebase auth state, load saved addresses, and sync OneSignal email
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
@@ -171,6 +225,20 @@ export default function App() {
         address: stored.address || "",
         email: stored.email || firebaseUser?.email || "",
       });
+
+      void loadSavedAddresses(firebaseUser?.uid ?? null).then((list) => {
+        setSavedAddresses(list);
+      });
+
+      if (firebaseUser) {
+        hadAuthUserRef.current = true;
+        if (firebaseUser.email) {
+          syncOneSignalEmail(firebaseUser.email);
+        }
+      } else if (hadAuthUserRef.current) {
+        hadAuthUserRef.current = false;
+        logoutOneSignal();
+      }
     });
     return () => unsubscribe();
   }, []);
@@ -315,12 +383,45 @@ export default function App() {
     [handleSaveCustomerDetails]
   );
 
-  const cartTotals = useMemo(() => calculateCartTotals(cart), [cart]);
+  const handleSaveAddress = useCallback(
+    async (
+      address: Omit<SavedAddress, "id" | "updatedAt"> & { id?: string }
+    ) => {
+      const next = await upsertSavedAddress(
+        user?.uid ?? null,
+        savedAddresses,
+        address
+      );
+      setSavedAddresses(next);
+    },
+    [user?.uid, savedAddresses]
+  );
 
-  const savedAddresses = useMemo(() => {
-    const trimmed = customerDetails.address.trim();
-    return user && trimmed ? [trimmed] : [];
-  }, [user, customerDetails.address]);
+  const handleDeleteAddress = useCallback(
+    async (id: string) => {
+      const next = await removeSavedAddress(
+        user?.uid ?? null,
+        savedAddresses,
+        id
+      );
+      setSavedAddresses(next);
+    },
+    [user?.uid, savedAddresses]
+  );
+
+  const handleSetDefaultAddress = useCallback(
+    async (id: string) => {
+      const next = await setDefaultSavedAddress(
+        user?.uid ?? null,
+        savedAddresses,
+        id
+      );
+      setSavedAddresses(next);
+    },
+    [user?.uid, savedAddresses]
+  );
+
+  const cartTotals = useMemo(() => calculateCartTotals(cart), [cart]);
 
   const publishedProducts = useMemo(
     () => filterPublishedProducts(products),
@@ -332,12 +433,71 @@ export default function App() {
     [publishedProducts]
   );
 
+  const activeFilterCount =
+    (selectedCategory !== "All" ? 1 : 0) +
+    (selectedFashionSection ? 1 : 0) +
+    selectedSubCategories.length +
+    selectedSleeveTypes.length +
+    selectedFitTypes.length +
+    selectedBrands.length +
+    selectedConcentrations.length +
+    selectedGenders.length +
+    selectedPerfumeKeywords.length +
+    selectedTags.length +
+    (inStockOnly ? 1 : 0) +
+    (sortBy !== "default" ? 1 : 0);
+
+  const hasExtraFilters =
+    Boolean(selectedFashionSection) ||
+    selectedSubCategories.length > 0 ||
+    selectedSleeveTypes.length > 0 ||
+    selectedFitTypes.length > 0 ||
+    selectedBrands.length > 0 ||
+    selectedConcentrations.length > 0 ||
+    selectedGenders.length > 0 ||
+    selectedPerfumeKeywords.length > 0 ||
+    selectedTags.length > 0 ||
+    inStockOnly ||
+    sortBy !== "default";
+
   const isFilteringHome =
-    selectedCategory !== "All" || searchQuery.trim().length > 0;
+    selectedCategory !== "All" ||
+    hasExtraFilters ||
+    searchQuery.trim().length > 0;
 
   const filteredProducts = useMemo(
-    () => filterProducts(publishedProducts, selectedCategory, searchQuery),
-    [publishedProducts, selectedCategory, searchQuery]
+    () =>
+      applyCatalogFilters(publishedProducts, {
+        category: selectedCategory,
+        fashionSection: selectedFashionSection,
+        subCategories: selectedSubCategories,
+        sleeveTypes: selectedSleeveTypes,
+        fitTypes: selectedFitTypes,
+        brands: selectedBrands,
+        concentrations: selectedConcentrations,
+        genders: selectedGenders,
+        perfumeKeywords: selectedPerfumeKeywords,
+        tags: selectedTags,
+        inStockOnly,
+        sortBy,
+        searchQuery,
+      }),
+    [
+      publishedProducts,
+      selectedCategory,
+      selectedFashionSection,
+      selectedSubCategories,
+      selectedSleeveTypes,
+      selectedFitTypes,
+      selectedBrands,
+      selectedConcentrations,
+      selectedGenders,
+      selectedPerfumeKeywords,
+      selectedTags,
+      inStockOnly,
+      sortBy,
+      searchQuery,
+    ]
   );
 
   const categoryCounts = useMemo(() => {
@@ -349,13 +509,26 @@ export default function App() {
   }, [publishedProducts]);
 
   const handleAddToCart = useCallback(
-    (product: Product, selectedOption?: string) => {
-      const option = selectedOption ?? product.sizes[0];
+    (product: Product, variant?: SelectedVariant) => {
+      const selectedSize =
+        variant?.selectedSize ??
+        (product.sizes.length > 0 ? product.sizes[0] : undefined);
+      const selectedColor =
+        variant?.selectedColor ??
+        (product.colors.length > 0 ? product.colors[0] : undefined);
+      const selectedOption =
+        variant?.selectedOption ?? selectedSize ?? product.sizes[0];
+      const nextItem: CartItem = {
+        product,
+        quantity: 1,
+        selectedOption,
+        selectedSize,
+        selectedColor,
+      };
+      const targetKey = getCartLineKey(nextItem);
+
       setCart((prev) => {
-        const idx = prev.findIndex(
-          (item) =>
-            item.product.id === product.id && item.selectedOption === option
-        );
+        const idx = prev.findIndex((item) => getCartLineKey(item) === targetKey);
         if (idx >= 0) {
           const updated = [...prev];
           updated[idx] = {
@@ -364,43 +537,28 @@ export default function App() {
           };
           return updated;
         }
-        return [...prev, { product, quantity: 1, selectedOption: option }];
+        return [...prev, nextItem];
       });
       showToast("success", `Added ${product.name} to cart`);
     },
     [showToast]
   );
 
-  const handleUpdateQty = useCallback(
-    (productId: string, selectedOption: string | undefined, delta: number) => {
-      setCart((prev) =>
-        prev
-          .map((item) => {
-            if (
-              item.product.id === productId &&
-              item.selectedOption === selectedOption
-            ) {
-              return { ...item, quantity: item.quantity + delta };
-            }
-            return item;
-          })
-          .filter((item) => item.quantity > 0)
-      );
-    },
-    []
-  );
+  const handleUpdateQty = useCallback((lineKey: string, delta: number) => {
+    setCart((prev) =>
+      prev
+        .map((item) =>
+          getCartLineKey(item) === lineKey
+            ? { ...item, quantity: item.quantity + delta }
+            : item
+        )
+        .filter((item) => item.quantity > 0)
+    );
+  }, []);
 
   const handleRemoveCartItem = useCallback(
-    (productId: string, selectedOption: string | undefined) => {
-      setCart((prev) =>
-        prev.filter(
-          (item) =>
-            !(
-              item.product.id === productId &&
-              item.selectedOption === selectedOption
-            )
-        )
-      );
+    (lineKey: string) => {
+      setCart((prev) => prev.filter((item) => getCartLineKey(item) !== lineKey));
       showToast("info", "Removed item from cart");
     },
     [showToast]
@@ -461,11 +619,116 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   }, []);
 
-  const handleLogoClick = useCallback(() => {
+  const clearAllCatalogFilters = useCallback(() => {
     setSelectedCategory("All");
+    setSelectedFashionSection("");
+    setSelectedSubCategories([]);
+    setSelectedSleeveTypes([]);
+    setSelectedFitTypes([]);
+    setSelectedBrands([]);
+    setSelectedConcentrations([]);
+    setSelectedGenders([]);
+    setSelectedPerfumeKeywords([]);
+    setSelectedTags([]);
+    setInStockOnly(false);
+    setSortBy("default");
     setSearchQuery("");
+  }, []);
+
+  const toggleFilterValue = useCallback(
+    (
+      setter: React.Dispatch<React.SetStateAction<string[]>>,
+      value: string
+    ) => {
+      const key = value.trim().toLowerCase();
+      setter((prev) => {
+        const exists = prev.some((item) => item.trim().toLowerCase() === key);
+        if (exists) {
+          return prev.filter((item) => item.trim().toLowerCase() !== key);
+        }
+        return [...prev, value];
+      });
+    },
+    []
+  );
+
+  const handleSelectCategory = useCallback(
+    (category: string) => {
+      setSelectedCategory(category);
+      const nextIsThreeLevel =
+        category === "All" || isThreeLevelCategory(settings, category);
+      const nextIsPerfume =
+        category.trim().toLowerCase() === "perfume" &&
+        !isThreeLevelCategory(settings, category);
+
+      if (!nextIsThreeLevel) {
+        setSelectedFashionSection("");
+        setSelectedSubCategories([]);
+        setSelectedSleeveTypes([]);
+        setSelectedFitTypes([]);
+      }
+      if (!nextIsPerfume) {
+        setSelectedBrands([]);
+        setSelectedConcentrations([]);
+        setSelectedGenders([]);
+        setSelectedPerfumeKeywords([]);
+      }
+    },
+    [settings]
+  );
+
+  const handleSelectFashionSection = useCallback(
+    (section: string) => {
+      setSelectedFashionSection(section);
+      if (section) {
+        const allowed = new Set(
+          getSubCategoriesForSection(settings, section).map((s) =>
+            s.trim().toLowerCase()
+          )
+        );
+        if (allowed.size > 0) {
+          setSelectedSubCategories((prev) =>
+            prev.filter((item) => allowed.has(item.trim().toLowerCase()))
+          );
+        }
+      } else {
+        setSelectedSubCategories([]);
+      }
+    },
+    [settings]
+  );
+
+  const handleToggleQuickSubCategory = useCallback(
+    (name: string) => toggleFilterValue(setSelectedSubCategories, name),
+    [toggleFilterValue]
+  );
+
+  const handleApplyFilterDrawer = useCallback((next: AppliedCatalogFilters) => {
+    setSelectedCategory(next.category);
+    setSelectedFashionSection(next.fashionSection);
+    setSelectedSubCategories(next.subCategories);
+    setSelectedSleeveTypes(next.sleeveTypes);
+    setSelectedFitTypes(next.fitTypes);
+    setSelectedBrands(next.brands);
+    setSelectedConcentrations(next.concentrations);
+    setSelectedGenders(next.genders);
+    setSelectedPerfumeKeywords(next.perfumeKeywords);
+    setSelectedTags(next.tags);
+    setInStockOnly(next.inStockOnly);
+    setSortBy(next.sortBy);
+    setFilterDrawerOpen(false);
+    window.setTimeout(() => {
+      catalogSectionRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "start",
+      });
+    }, 60);
+  }, []);
+
+  const handleLogoClick = useCallback(() => {
+    clearAllCatalogFilters();
     handleNavigate("home");
-  }, [handleNavigate]);
+  }, [clearAllCatalogFilters, handleNavigate]);
 
   const handleOpenWishlist = useCallback(() => {
     handleNavigate("profile");
@@ -491,15 +754,13 @@ export default function App() {
   const handleHeroTargetAction = useCallback((target: string) => {
     const clean = target.trim();
     if (!clean || clean === "All") {
-      setSelectedCategory("All");
-      setSearchQuery("");
+      clearAllCatalogFilters();
       catalogSectionRef.current?.scrollIntoView({ behavior: "smooth" });
       return;
     }
 
     if (clean === "Trending" || clean === "Best Selling") {
-      setSelectedCategory("All");
-      setSearchQuery("");
+      clearAllCatalogFilters();
       window.setTimeout(() => {
         const slug = clean === "Trending" ? "trending" : "best-selling";
         const sectionEl = document.querySelector(`[data-testid="section-${slug}"]`);
@@ -513,14 +774,14 @@ export default function App() {
     }
 
     if (CATEGORIES.includes(clean as (typeof CATEGORIES)[number])) {
+      clearAllCatalogFilters();
       setSelectedCategory(clean);
-      setSearchQuery("");
       catalogSectionRef.current?.scrollIntoView({ behavior: "smooth" });
       return;
     }
 
     catalogSectionRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, []);
+  }, [clearAllCatalogFilters]);
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F8FAFC] text-[#132238]">
@@ -537,31 +798,59 @@ export default function App() {
       <main className="flex-1 w-full">
         {activeView === "home" && (
           <div className="max-w-7xl mx-auto px-3 sm:px-6 pt-3 sm:pt-5 pb-24 md:pb-14 space-y-4 sm:space-y-6">
-            {/* Search Input */}
-            <div className="relative">
-              <Search
-                className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
-                aria-hidden="true"
-              />
-              <input
-                ref={searchInputRef}
-                type="search"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                aria-label="Search products, categories, collections"
-                placeholder="Search products, categories..."
-                className="w-full h-11 pl-10 pr-10 rounded-full bg-white border border-[#E2E8F0] focus:border-[#009B9E] text-sm text-[#132238] placeholder:text-slate-400 shadow-2xs focus:outline-none focus:ring-2 focus:ring-[#009B9E]/20 transition"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => setSearchQuery("")}
-                  aria-label="Clear search"
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full flex items-center justify-center text-slate-400 hover:bg-slate-100 hover:text-[#132238] cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              )}
+            {/* Search Input + Filter Button */}
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1 min-w-0">
+                <Search
+                  className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                  aria-hidden="true"
+                />
+                <input
+                  ref={searchInputRef}
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  aria-label="Search products, sub-categories, brands, tags"
+                  placeholder="Search products, styles..."
+                  className="w-full h-11 pl-10 pr-10 rounded-full bg-white border border-[#E2E8F0] focus:border-[#009B9E] text-sm text-[#132238] placeholder:text-slate-400 shadow-2xs focus:outline-none focus:ring-2 focus:ring-[#009B9E]/20 transition"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery("")}
+                    aria-label="Clear search"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full flex items-center justify-center text-slate-400 hover:bg-slate-100 hover:text-[#132238] cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="button"
+                data-testid="open-filter-drawer"
+                onClick={() => setFilterDrawerOpen(true)}
+                aria-label={
+                  activeFilterCount > 0
+                    ? `Open filters (${activeFilterCount} active)`
+                    : "Open filters"
+                }
+                className={`relative h-11 w-11 shrink-0 rounded-full border flex items-center justify-center shadow-2xs transition cursor-pointer ${
+                  activeFilterCount > 0
+                    ? "bg-[#E6F6F6] border-[#009B9E] text-[#007F82]"
+                    : "bg-white border-[#E2E8F0] text-[#132238] hover:border-[#009B9E] hover:text-[#009B9E]"
+                }`}
+              >
+                <SlidersHorizontal className="w-4.5 h-4.5" aria-hidden="true" />
+                {activeFilterCount > 0 && (
+                  <span
+                    data-testid="filter-count-badge"
+                    className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#009B9E] text-white text-[10px] font-bold flex items-center justify-center leading-none tabular-nums shadow-xs"
+                  >
+                    {activeFilterCount}
+                  </span>
+                )}
+              </button>
             </div>
 
             {/* Customizable Hero Banner */}
@@ -574,8 +863,40 @@ export default function App() {
             <CategoryBar
               selectedCategory={selectedCategory}
               settings={settings}
-              onSelectCategory={setSelectedCategory}
+              onSelectCategory={handleSelectCategory}
             />
+
+            {/* 3-Level Category Drill-Down (e.g., Fashion) or Flat Perfume Filters */}
+            {!loading && selectedCategory !== "All" && (
+              <CategoryDrillDown
+                selectedCategory={selectedCategory}
+                selectedFashionSection={selectedFashionSection}
+                selectedSubCategories={selectedSubCategories}
+                selectedBrands={selectedBrands}
+                selectedConcentrations={selectedConcentrations}
+                selectedGenders={selectedGenders}
+                selectedPerfumeKeywords={selectedPerfumeKeywords}
+                products={publishedProducts}
+                settings={settings}
+                onResetCategory={() => handleSelectCategory("All")}
+                onSelectFashionSection={handleSelectFashionSection}
+                onToggleSubCategory={handleToggleQuickSubCategory}
+                onClearSubCategories={() => setSelectedSubCategories([])}
+                onToggleBrand={(name) =>
+                  toggleFilterValue(setSelectedBrands, name)
+                }
+                onToggleConcentration={(name) =>
+                  toggleFilterValue(setSelectedConcentrations, name)
+                }
+                onToggleGender={(name) =>
+                  toggleFilterValue(setSelectedGenders, name)
+                }
+                onTogglePerfumeKeyword={(name) =>
+                  toggleFilterValue(setSelectedPerfumeKeywords, name)
+                }
+                onOpenFilterDrawer={() => setFilterDrawerOpen(true)}
+              />
+            )}
 
             {/* Dynamic Homepage Sections & Catalog Grid */}
             <div ref={catalogSectionRef} className="space-y-6 sm:space-y-8">
@@ -622,7 +943,9 @@ export default function App() {
                   <div className="flex items-baseline justify-between gap-2">
                     <h2 className="text-base sm:text-xl font-bold text-[#132238]">
                       {selectedCategory === "All"
-                        ? "Search Results"
+                        ? searchQuery.trim()
+                          ? "Search Results"
+                          : "Filtered Products"
                         : selectedCategory}
                     </h2>
                     <span className="text-xs font-medium text-slate-500 tabular-nums">
@@ -631,20 +954,193 @@ export default function App() {
                     </span>
                   </div>
 
+                  {/* Active Filter Chips */}
+                  {hasExtraFilters && (
+                    <div
+                      data-testid="active-filter-chips"
+                      className="flex flex-wrap items-center gap-1.5"
+                    >
+                      {selectedFashionSection && (
+                        <button
+                          type="button"
+                          onClick={() => handleSelectFashionSection("")}
+                          aria-label={`Remove section filter ${selectedFashionSection}`}
+                          className="inline-flex items-center gap-1 h-7 px-2.5 rounded-full bg-[#132238] text-white text-[11px] font-semibold cursor-pointer hover:bg-[#1C3150] transition"
+                        >
+                          <span>{selectedFashionSection}</span>
+                          <X className="w-3 h-3" aria-hidden="true" />
+                        </button>
+                      )}
+
+                      {selectedSubCategories.map((sub) => (
+                        <button
+                          key={`sub-${sub}`}
+                          type="button"
+                          onClick={() => handleToggleQuickSubCategory(sub)}
+                          aria-label={`Remove sub-category filter ${sub}`}
+                          className="inline-flex items-center gap-1 h-7 px-2.5 rounded-full bg-[#E6F6F6] border border-[#009B9E]/30 text-[#007F82] text-[11px] font-semibold cursor-pointer hover:bg-[#d3efef] transition"
+                        >
+                          <span>{sub}</span>
+                          <X className="w-3 h-3" aria-hidden="true" />
+                        </button>
+                      ))}
+
+                      {selectedSleeveTypes.map((val) => (
+                        <button
+                          key={`sleeve-${val}`}
+                          type="button"
+                          onClick={() =>
+                            toggleFilterValue(setSelectedSleeveTypes, val)
+                          }
+                          aria-label={`Remove sleeve filter ${val}`}
+                          className="inline-flex items-center gap-1 h-7 px-2.5 rounded-full bg-[#E6F6F6] border border-[#009B9E]/30 text-[#007F82] text-[11px] font-semibold cursor-pointer hover:bg-[#d3efef] transition"
+                        >
+                          <span>{val}</span>
+                          <X className="w-3 h-3" aria-hidden="true" />
+                        </button>
+                      ))}
+
+                      {selectedFitTypes.map((val) => (
+                        <button
+                          key={`fit-${val}`}
+                          type="button"
+                          onClick={() =>
+                            toggleFilterValue(setSelectedFitTypes, val)
+                          }
+                          aria-label={`Remove fit filter ${val}`}
+                          className="inline-flex items-center gap-1 h-7 px-2.5 rounded-full bg-[#E6F6F6] border border-[#009B9E]/30 text-[#007F82] text-[11px] font-semibold cursor-pointer hover:bg-[#d3efef] transition"
+                        >
+                          <span>{val}</span>
+                          <X className="w-3 h-3" aria-hidden="true" />
+                        </button>
+                      ))}
+
+                      {selectedBrands.map((val) => (
+                        <button
+                          key={`brand-${val}`}
+                          type="button"
+                          onClick={() =>
+                            toggleFilterValue(setSelectedBrands, val)
+                          }
+                          aria-label={`Remove brand filter ${val}`}
+                          className="inline-flex items-center gap-1 h-7 px-2.5 rounded-full bg-[#E6F6F6] border border-[#009B9E]/30 text-[#007F82] text-[11px] font-semibold cursor-pointer hover:bg-[#d3efef] transition"
+                        >
+                          <span>{val}</span>
+                          <X className="w-3 h-3" aria-hidden="true" />
+                        </button>
+                      ))}
+
+                      {selectedConcentrations.map((val) => (
+                        <button
+                          key={`conc-${val}`}
+                          type="button"
+                          onClick={() =>
+                            toggleFilterValue(setSelectedConcentrations, val)
+                          }
+                          aria-label={`Remove concentration filter ${val}`}
+                          className="inline-flex items-center gap-1 h-7 px-2.5 rounded-full bg-[#E6F6F6] border border-[#009B9E]/30 text-[#007F82] text-[11px] font-semibold cursor-pointer hover:bg-[#d3efef] transition"
+                        >
+                          <span>{val}</span>
+                          <X className="w-3 h-3" aria-hidden="true" />
+                        </button>
+                      ))}
+
+                      {selectedGenders.map((val) => (
+                        <button
+                          key={`gender-${val}`}
+                          type="button"
+                          onClick={() =>
+                            toggleFilterValue(setSelectedGenders, val)
+                          }
+                          aria-label={`Remove gender filter ${val}`}
+                          className="inline-flex items-center gap-1 h-7 px-2.5 rounded-full bg-[#E6F6F6] border border-[#009B9E]/30 text-[#007F82] text-[11px] font-semibold cursor-pointer hover:bg-[#d3efef] transition"
+                        >
+                          <span>{val}</span>
+                          <X className="w-3 h-3" aria-hidden="true" />
+                        </button>
+                      ))}
+
+                      {selectedPerfumeKeywords.map((val) => (
+                        <button
+                          key={`kw-${val}`}
+                          type="button"
+                          onClick={() =>
+                            toggleFilterValue(setSelectedPerfumeKeywords, val)
+                          }
+                          aria-label={`Remove fragrance note filter ${val}`}
+                          className="inline-flex items-center gap-1 h-7 px-2.5 rounded-full bg-[#E6F6F6] border border-[#009B9E]/30 text-[#007F82] text-[11px] font-semibold cursor-pointer hover:bg-[#d3efef] transition"
+                        >
+                          <span>{val}</span>
+                          <X className="w-3 h-3" aria-hidden="true" />
+                        </button>
+                      ))}
+
+                      {selectedTags.map((tag) => (
+                        <button
+                          key={`tag-${tag}`}
+                          type="button"
+                          onClick={() =>
+                            setSelectedTags((prev) =>
+                              prev.filter((t) => t !== tag)
+                            )
+                          }
+                          aria-label={`Remove tag filter ${tag}`}
+                          className="inline-flex items-center gap-1 h-7 px-2.5 rounded-full bg-slate-100 border border-[#CBD5E1] text-[#132238] text-[11px] font-semibold cursor-pointer hover:bg-slate-200 transition"
+                        >
+                          <span>{tag}</span>
+                          <X className="w-3 h-3" aria-hidden="true" />
+                        </button>
+                      ))}
+
+                      {inStockOnly && (
+                        <button
+                          type="button"
+                          onClick={() => setInStockOnly(false)}
+                          aria-label="Remove In Stock Only filter"
+                          className="inline-flex items-center gap-1 h-7 px-2.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-semibold cursor-pointer hover:bg-emerald-100 transition"
+                        >
+                          <span>In Stock</span>
+                          <X className="w-3 h-3" aria-hidden="true" />
+                        </button>
+                      )}
+
+                      {sortBy !== "default" && (
+                        <button
+                          type="button"
+                          onClick={() => setSortBy("default")}
+                          aria-label="Remove sort filter"
+                          className="inline-flex items-center gap-1 h-7 px-2.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-semibold cursor-pointer hover:bg-amber-100 transition"
+                        >
+                          <span>
+                            {sortBy === "price_asc"
+                              ? "Price: Low → High"
+                              : "Price: High → Low"}
+                          </span>
+                          <X className="w-3 h-3" aria-hidden="true" />
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={clearAllCatalogFilters}
+                        className="text-[11px] font-semibold text-slate-500 hover:text-[#132238] underline ml-1 cursor-pointer"
+                      >
+                        Clear All
+                      </button>
+                    </div>
+                  )}
+
                   {filteredProducts.length === 0 ? (
                     <div className="bg-white rounded-2xl border border-[#E2E8F0] px-6 py-12 text-center space-y-3">
                       <p className="text-base font-bold text-[#132238]">
                         No matching products found
                       </p>
                       <p className="text-sm text-slate-500">
-                        Try a different keyword or switch back to all categories.
+                        Try a different keyword or adjust your active filters.
                       </p>
                       <button
                         type="button"
-                        onClick={() => {
-                          setSearchQuery("");
-                          setSelectedCategory("All");
-                        }}
+                        onClick={clearAllCatalogFilters}
                         className="inline-flex items-center justify-center h-10 px-5 rounded-xl bg-[#009B9E] hover:bg-[#007F82] text-white text-sm font-semibold cursor-pointer"
                       >
                         Clear Filters
@@ -766,8 +1262,8 @@ export default function App() {
                     key={category}
                     type="button"
                     onClick={() => {
+                      clearAllCatalogFilters();
                       setSelectedCategory(category);
-                      setSearchQuery("");
                       handleNavigate("home");
                     }}
                     className="group bg-white rounded-2xl border border-[#E2E8F0] hover:border-[#009B9E] p-5 text-left flex flex-col gap-3 transition hover:-translate-y-0.5 hover:shadow-sm cursor-pointer"
@@ -793,15 +1289,20 @@ export default function App() {
         {activeView === "cart" && (
           <CartDrawer
             items={cart}
+            settings={settings}
             initialCustomerDetails={customerDetails}
             userEmail={user?.email ?? ""}
             savedAddresses={savedAddresses}
+            onSaveAddress={handleSaveAddress}
+            onDeleteAddress={handleDeleteAddress}
+            onSetDefaultAddress={handleSetDefaultAddress}
             onOrderCreated={handleOrderCreated}
             onBack={() => handleNavigate("home")}
             onUpdateQty={handleUpdateQty}
             onRemoveItem={handleRemoveCartItem}
             onClearAll={handleClearCart}
             onContinueShopping={() => handleNavigate("home")}
+            onNotify={showToast}
           />
         )}
 
@@ -810,10 +1311,14 @@ export default function App() {
             user={user}
             authReady={authReady}
             savedDetails={customerDetails}
+            savedAddresses={savedAddresses}
             favorites={favorites}
             localOrderIds={localOrderIds}
             products={publishedProducts}
             onSaveDetails={handleSaveCustomerDetails}
+            onSaveAddress={handleSaveAddress}
+            onDeleteAddress={handleDeleteAddress}
+            onSetDefaultAddress={handleSetDefaultAddress}
             onOpenProduct={(p) => setSelectedProduct(p)}
             onAddToCart={(p) => handleAddToCart(p)}
             onNotify={showToast}
@@ -822,6 +1327,8 @@ export default function App() {
 
         {activeView === "admin" && (
           <AdminDashboard
+            user={user}
+            authReady={authReady}
             unlocked={adminUnlocked}
             settings={settings}
             onUnlock={() => setAdminUnlocked(true)}
@@ -837,9 +1344,53 @@ export default function App() {
         )}
       </main>
 
-      <footer className="hidden md:block border-t border-[#E2E8F0] bg-white py-6 px-6 text-center text-xs text-slate-500">
-        &copy; {new Date().getFullYear()} ZOODI Collection &bull; Direct WhatsApp Orders &bull; Free Delivery
-      </footer>
+      {activeView !== "admin" && (
+        <footer className="border-t border-[#E2E8F0] bg-white pt-5 pb-24 md:pb-6 px-4 sm:px-6 text-center">
+          <div className="max-w-5xl mx-auto flex flex-col items-center gap-3">
+            <nav
+              aria-label="Store policies and support"
+              className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-xs font-medium text-slate-600"
+            >
+              <button
+                type="button"
+                data-testid="footer-link-contact"
+                onClick={() => setActivePolicyModal("contact")}
+                className="hover:text-[#007F82] transition cursor-pointer"
+              >
+                Contact &amp; Support
+              </button>
+              <button
+                type="button"
+                data-testid="footer-link-shipping"
+                onClick={() => setActivePolicyModal("shipping")}
+                className="hover:text-[#007F82] transition cursor-pointer"
+              >
+                Shipping &amp; Delivery
+              </button>
+              <button
+                type="button"
+                data-testid="footer-link-returns"
+                onClick={() => setActivePolicyModal("returns")}
+                className="hover:text-[#007F82] transition cursor-pointer"
+              >
+                Returns &amp; Exchanges
+              </button>
+              <button
+                type="button"
+                data-testid="footer-link-privacy"
+                onClick={() => setActivePolicyModal("privacy")}
+                className="hover:text-[#007F82] transition cursor-pointer"
+              >
+                Privacy Policy
+              </button>
+            </nav>
+            <p className="text-[11px] text-slate-500">
+              &copy; {new Date().getFullYear()} ZOODI Collection &bull;{" "}
+              {settings.store_location || "Mannarkkad, Kerala"}
+            </p>
+          </div>
+        </footer>
+      )}
 
       <BottomNav
         activeView={activeView}
@@ -851,6 +1402,7 @@ export default function App() {
       {selectedProduct && (
         <ProductDetailView
           product={selectedProduct}
+          settings={settings}
           isFavorite={favorites.includes(selectedProduct.id)}
           onClose={() => {
             setDirectBuyItem(null);
@@ -858,11 +1410,13 @@ export default function App() {
           }}
           onToggleFavorite={handleToggleFavorite}
           onAddToCart={handleAddToCart}
-          onBuyNow={(product, selectedOption) =>
+          onBuyNow={(product, variant) =>
             setDirectBuyItem({
               product,
               quantity: 1,
-              selectedOption: selectedOption ?? product.sizes[0],
+              selectedOption: variant?.selectedOption ?? product.sizes[0],
+              selectedSize: variant?.selectedSize ?? product.sizes[0],
+              selectedColor: variant?.selectedColor ?? product.colors[0],
             })
           }
           onShare={(p) => void handleShareProduct(p)}
@@ -873,15 +1427,49 @@ export default function App() {
         open={Boolean(directBuyItem)}
         mode="direct"
         items={directBuyItem ? [directBuyItem] : []}
+        settings={settings}
         initialCustomerDetails={customerDetails}
         userEmail={user?.email ?? ""}
         savedAddresses={savedAddresses}
+        onSaveAddress={handleSaveAddress}
+        onDeleteAddress={handleDeleteAddress}
+        onSetDefaultAddress={handleSetDefaultAddress}
         onClose={() => setDirectBuyItem(null)}
         onOrderCreated={handleOrderCreated}
         onContinueShopping={() => {
           setDirectBuyItem(null);
           setSelectedProduct(null);
         }}
+        onNotify={showToast}
+      />
+
+      <PolicyModal
+        type={activePolicyModal}
+        settings={settings}
+        onClose={() => setActivePolicyModal(null)}
+      />
+
+      <FilterDrawer
+        open={filterDrawerOpen}
+        products={publishedProducts}
+        settings={settings}
+        searchQuery={searchQuery}
+        initialFilters={{
+          category: selectedCategory,
+          fashionSection: selectedFashionSection,
+          subCategories: selectedSubCategories,
+          sleeveTypes: selectedSleeveTypes,
+          fitTypes: selectedFitTypes,
+          brands: selectedBrands,
+          concentrations: selectedConcentrations,
+          genders: selectedGenders,
+          perfumeKeywords: selectedPerfumeKeywords,
+          tags: selectedTags,
+          inStockOnly,
+          sortBy,
+        }}
+        onClose={() => setFilterDrawerOpen(false)}
+        onApply={handleApplyFilterDrawer}
       />
 
       <Toast toast={toast} />

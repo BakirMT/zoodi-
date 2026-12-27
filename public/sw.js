@@ -1,6 +1,8 @@
+importScripts("https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.sw.js");
+
 /* ZOODI Collection — Safe Network-Only API Service Worker
- * Keeps inventory, prices, Tags, Settings, Orders, Auth, Cloudinary, and /admin
- * strictly live from the network while enabling PWA installability.
+ * Keeps inventory, prices, Tags, Settings, Orders, Auth, Cloudinary, OneSignal, and /admin
+ * strictly live from the network while enabling PWA installability and Web Push.
  */
 
 const STATIC_CACHE = "zoodi-static-v2";
@@ -22,6 +24,7 @@ const NEVER_CACHE_HOSTS = [
   "firebaseapp.com",
   "res.cloudinary.com",
   "api.cloudinary.com",
+  "onesignal.com",
 ];
 
 function shouldBypassCompletely(request) {

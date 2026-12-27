@@ -16,10 +16,11 @@ import {
   fetchProductById,
   toggleProductPublish,
   updateProductDetails,
+  updateProductFashionTaxonomy,
   updateProductTags,
   uploadImageToCloudinary,
 } from "../../services/api";
-import type { Product, PublishStatus } from "../../types";
+import type { Product, PublishStatus, StorefrontSettings } from "../../types";
 import {
   moveImageToCover,
   PRODUCT_STATUS_OPTIONS,
@@ -33,6 +34,19 @@ import {
   toggleProductTag,
   type HomepageSectionTag,
 } from "../../utils/productUtils";
+import {
+  formatColorImages,
+  formatColorListCsv,
+  isColorOutOfStock,
+  isValidHexColor,
+  PRESET_COLOR_NAMES,
+  resolveColorSwatch,
+  upsertColorPaletteEntry,
+} from "../../utils/colorUtils";
+import {
+  getFashionSections,
+  getSubCategoriesForSection,
+} from "../../utils/settingsUtils";
 import { ProductVisual } from "../ProductVisual";
 
 type PublishFilter = "all" | "published" | "draft";
@@ -44,20 +58,43 @@ const TAG_ACTIVE_STYLES: Record<HomepageSectionTag, string> = {
   Featured: "bg-[#132238] border-[#132238] text-white",
 };
 
+const COLOR_EDITOR_CATEGORIES = new Set([
+  "fashion",
+  "footwear",
+  "accessories",
+  "home & living",
+]);
+
 interface AdminProductEditorTabProps {
   catalogProducts: Product[];
+  settings: StorefrontSettings;
   requestedProductId: string | null;
   onClearRequestedProduct: () => void;
   onSaved: (options?: { silent?: boolean }) => Promise<void>;
+  onSaveSettings?: (updates: Partial<StorefrontSettings>) => Promise<void>;
   onPatchProductLocal: (productId: string, patch: Partial<Product>) => void;
   onNotify: (type: "success" | "error" | "info", text: string) => void;
 }
 
+function isFashionCategory(category: string): boolean {
+  return category.trim().toLowerCase() === "fashion";
+}
+
+function supportsVisualColors(product: Product): boolean {
+  return (
+    COLOR_EDITOR_CATEGORIES.has(product.category.trim().toLowerCase()) ||
+    product.colors.length > 0 ||
+    Object.keys(product.colorImages).length > 0
+  );
+}
+
 export function AdminProductEditorTab({
   catalogProducts,
+  settings,
   requestedProductId,
   onClearRequestedProduct,
   onSaved,
+  onSaveSettings,
   onPatchProductLocal,
   onNotify,
 }: AdminProductEditorTabProps) {
@@ -68,9 +105,51 @@ export function AdminProductEditorTab({
   const [product, setProduct] = useState<Product | null>(null);
   const [publishStatus, setPublishStatus] = useState<PublishStatus>("Draft");
   const [editorTags, setEditorTags] = useState<string[]>([]);
+  const [editorFashionSection, setEditorFashionSection] = useState("");
+  const [editorSubCategory, setEditorSubCategory] = useState("");
+  const [editorColors, setEditorColors] = useState<string[]>([]);
+  const [editorColorImages, setEditorColorImages] = useState<Record<string, string>>({});
+  const [editorOutOfStockColors, setEditorOutOfStockColors] = useState<string[]>([]);
+  const [customColorName, setCustomColorName] = useState("");
+  const [customColorHex, setCustomColorHex] = useState("#0D9488");
+  const [uploadingColorKey, setUploadingColorKey] = useState<string | null>(null);
+  const colorFileRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [savingTagsById, setSavingTagsById] = useState<Record<string, boolean>>(
     {}
+  );
+  const [savingTaxonomyById, setSavingTaxonomyById] = useState<
+    Record<string, boolean>
+  >({});
+
+  const fashionSectionsList = useMemo(
+    () => getFashionSections(settings),
+    [settings]
+  );
+
+  const getSectionOptions = useCallback(
+    (currentValue: string): string[] => {
+      const clean = currentValue.trim();
+      if (!clean) return fashionSectionsList;
+      const exists = fashionSectionsList.some(
+        (item) => item.trim().toLowerCase() === clean.toLowerCase()
+      );
+      return exists ? fashionSectionsList : [clean, ...fashionSectionsList];
+    },
+    [fashionSectionsList]
+  );
+
+  const getSubCategoryOptions = useCallback(
+    (sectionValue: string, currentSubValue: string): string[] => {
+      const baseList = getSubCategoriesForSection(settings, sectionValue);
+      const clean = currentSubValue.trim();
+      if (!clean) return baseList;
+      const exists = baseList.some(
+        (item) => item.trim().toLowerCase() === clean.toLowerCase()
+      );
+      return exists ? baseList : [clean, ...baseList];
+    },
+    [settings]
   );
 
   const [basicFields, setBasicFields] = useState<Record<string, string>>({});
@@ -119,6 +198,11 @@ export function AdminProductEditorTab({
         setProduct(fetched);
         setPublishStatus(fetched.publishStatus);
         setEditorTags(fetched.tags);
+        setEditorFashionSection(fetched.fashionSection);
+        setEditorSubCategory(fetched.subCategory);
+        setEditorColors(fetched.colors);
+        setEditorColorImages(fetched.colorImages);
+        setEditorOutOfStockColors(fetched.outOfStockColors);
         setBasicFields(split.basic);
         setSpecFields(split.specs);
         setImageUrls(fetched.images);
@@ -132,6 +216,11 @@ export function AdminProductEditorTab({
         setProduct(null);
         setPublishStatus("Draft");
         setEditorTags([]);
+        setEditorFashionSection("");
+        setEditorSubCategory("");
+        setEditorColors([]);
+        setEditorColorImages({});
+        setEditorOutOfStockColors([]);
         setBasicFields({});
         setSpecFields([]);
         setImageUrls([]);
@@ -281,6 +370,94 @@ export function AdminProductEditorTab({
     [catalogProducts, product?.id, onPatchProductLocal, onNotify, onSaved]
   );
 
+  const handleUpdateFashionTaxonomy = useCallback(
+    async (
+      targetId: string,
+      prev: { fashionSection: string; subCategory: string },
+      next: { fashionSection: string; subCategory: string }
+    ) => {
+      const cleanedNext = {
+        fashionSection: next.fashionSection.trim(),
+        subCategory: next.subCategory.trim(),
+      };
+      setSavingTaxonomyById((state) => ({ ...state, [targetId]: true }));
+
+      onPatchProductLocal(targetId, {
+        fashionSection: cleanedNext.fashionSection,
+        subCategory: cleanedNext.subCategory,
+        raw: {
+          ...(catalogProducts.find((p) => p.id === targetId)?.raw ?? {}),
+          "Fashion Section": cleanedNext.fashionSection,
+          "Sub-Category": cleanedNext.subCategory,
+        },
+      });
+      if (product?.id === targetId) {
+        setEditorFashionSection(cleanedNext.fashionSection);
+        setEditorSubCategory(cleanedNext.subCategory);
+        setProduct((current) =>
+          current
+            ? {
+                ...current,
+                fashionSection: cleanedNext.fashionSection,
+                subCategory: cleanedNext.subCategory,
+                raw: {
+                  ...current.raw,
+                  "Fashion Section": cleanedNext.fashionSection,
+                  "Sub-Category": cleanedNext.subCategory,
+                },
+              }
+            : current
+        );
+      }
+
+      try {
+        await updateProductFashionTaxonomy(targetId, cleanedNext);
+        const summary = [
+          cleanedNext.fashionSection || "No Section",
+          cleanedNext.subCategory || "No Sub-Category",
+        ].join(" / ");
+        onNotify("success", `Updated ${targetId} to ${summary}`);
+        void onSaved({ silent: true });
+      } catch (err) {
+        onPatchProductLocal(targetId, {
+          fashionSection: prev.fashionSection,
+          subCategory: prev.subCategory,
+          raw: {
+            ...(catalogProducts.find((p) => p.id === targetId)?.raw ?? {}),
+            "Fashion Section": prev.fashionSection,
+            "Sub-Category": prev.subCategory,
+          },
+        });
+        if (product?.id === targetId) {
+          setEditorFashionSection(prev.fashionSection);
+          setEditorSubCategory(prev.subCategory);
+          setProduct((current) =>
+            current
+              ? {
+                  ...current,
+                  fashionSection: prev.fashionSection,
+                  subCategory: prev.subCategory,
+                  raw: {
+                    ...current.raw,
+                    "Fashion Section": prev.fashionSection,
+                    "Sub-Category": prev.subCategory,
+                  },
+                }
+              : current
+          );
+        }
+        const msg =
+          err instanceof Error
+            ? err.message
+            : "Could not update category details.";
+        onNotify("error", msg);
+      } finally {
+        setSavingTaxonomyById((state) => ({ ...state, [targetId]: false }));
+      }
+    },
+    [catalogProducts, product?.id, onPatchProductLocal, onNotify, onSaved]
+  );
+
   useEffect(() => {
     if (requestedProductId) {
       void handleFetchProduct(requestedProductId);
@@ -354,6 +531,22 @@ export function AdminProductEditorTab({
       // Always include Tags even when empty ("") so Google Sheets clears the cell
       Tags: formatTagsCsv(editorTags),
     };
+    if (isFashionCategory(product.category)) {
+      // Explicitly send "" when cleared so Google Sheets empties both cells
+      updates["Fashion Section"] = editorFashionSection.trim();
+      updates["Sub-Category"] = editorSubCategory.trim();
+    }
+    if (supportsVisualColors(product)) {
+      // Always send "" when cleared so Google Sheets empties the cells cleanly
+      updates["Color"] = formatColorListCsv(editorColors);
+      updates["Color Count"] = editorColors.length > 0 ? editorColors.length : "";
+      updates["Color Images"] = formatColorImages(editorColorImages);
+      updates["Out of Stock Colors"] = formatColorListCsv(
+        editorOutOfStockColors.filter((oos) =>
+          editorColors.some((c) => c.toLowerCase() === oos.toLowerCase())
+        )
+      );
+    }
     for (const numericKey of [
       "Price (INR)",
       "Discount Price (INR)",
@@ -616,6 +809,95 @@ export function AdminProductEditorTab({
                           />
                         )}
                       </div>
+
+                      {/* Quick Fashion Section & dependent Sub-Category selectors */}
+                      {isFashionCategory(item.category) && (
+                        <div className="flex flex-wrap items-center gap-2 sm:pl-[52px]">
+                          <div className="flex items-center gap-1.5">
+                            <label
+                              htmlFor={`row-section-${item.id}`}
+                              className="text-[10px] font-semibold uppercase tracking-wide text-slate-400"
+                            >
+                              Section
+                            </label>
+                            <select
+                              id={`row-section-${item.id}`}
+                              data-testid={`admin-row-section-${item.id}`}
+                              value={item.fashionSection}
+                              disabled={Boolean(savingTaxonomyById[item.id])}
+                              onChange={(e) =>
+                                void handleUpdateFashionTaxonomy(
+                                  item.id,
+                                  {
+                                    fashionSection: item.fashionSection,
+                                    subCategory: item.subCategory,
+                                  },
+                                  {
+                                    fashionSection: e.target.value,
+                                    subCategory: item.subCategory,
+                                  }
+                                )
+                              }
+                              className="h-7 px-2 rounded-md border border-[#CBD5E1] bg-white text-[11px] font-semibold text-[#132238] focus:outline-none focus:ring-2 focus:ring-[#009B9E] disabled:opacity-60"
+                            >
+                              <option value="">None</option>
+                              {getSectionOptions(item.fashionSection).map(
+                                (opt) => (
+                                  <option key={opt} value={opt}>
+                                    {opt}
+                                  </option>
+                                )
+                              )}
+                            </select>
+                          </div>
+
+                          <div className="flex items-center gap-1.5">
+                            <label
+                              htmlFor={`row-subcat-${item.id}`}
+                              className="text-[10px] font-semibold uppercase tracking-wide text-slate-400"
+                            >
+                              Sub-Category
+                            </label>
+                            <select
+                              id={`row-subcat-${item.id}`}
+                              data-testid={`admin-row-subcat-${item.id}`}
+                              value={item.subCategory}
+                              disabled={Boolean(savingTaxonomyById[item.id])}
+                              onChange={(e) =>
+                                void handleUpdateFashionTaxonomy(
+                                  item.id,
+                                  {
+                                    fashionSection: item.fashionSection,
+                                    subCategory: item.subCategory,
+                                  },
+                                  {
+                                    fashionSection: item.fashionSection,
+                                    subCategory: e.target.value,
+                                  }
+                                )
+                              }
+                              className="h-7 px-2 rounded-md border border-[#CBD5E1] bg-white text-[11px] font-semibold text-[#132238] focus:outline-none focus:ring-2 focus:ring-[#009B9E] disabled:opacity-60"
+                            >
+                              <option value="">None</option>
+                              {getSubCategoryOptions(
+                                item.fashionSection,
+                                item.subCategory
+                              ).map((opt) => (
+                                <option key={opt} value={opt}>
+                                  {opt}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          {savingTaxonomyById[item.id] && (
+                            <Loader2
+                              className="w-3 h-3 animate-spin text-[#009B9E]"
+                              aria-label="Saving category hierarchy"
+                            />
+                          )}
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -868,6 +1150,59 @@ export function AdminProductEditorTab({
                 </select>
               </div>
 
+              {isFashionCategory(product.category) && (
+                <>
+                  <div>
+                    <label
+                      htmlFor="edit-fashion-section"
+                      className="block text-xs font-semibold text-slate-600 mb-1"
+                    >
+                      Fashion Section
+                    </label>
+                    <select
+                      id="edit-fashion-section"
+                      data-testid="editor-fashion-section-select"
+                      value={editorFashionSection}
+                      onChange={(e) => setEditorFashionSection(e.target.value)}
+                      className="w-full h-10 px-3 rounded-xl border border-[#CBD5E1] bg-white text-sm font-medium text-[#132238] focus:outline-none focus:ring-2 focus:ring-[#009B9E]"
+                    >
+                      <option value="">None</option>
+                      {getSectionOptions(editorFashionSection).map((opt) => (
+                        <option key={opt} value={opt}>
+                          {opt}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="edit-sub-category"
+                      className="block text-xs font-semibold text-slate-600 mb-1"
+                    >
+                      Sub-Category ({editorFashionSection || "Fashion"})
+                    </label>
+                    <select
+                      id="edit-sub-category"
+                      data-testid="editor-sub-category-select"
+                      value={editorSubCategory}
+                      onChange={(e) => setEditorSubCategory(e.target.value)}
+                      className="w-full h-10 px-3 rounded-xl border border-[#CBD5E1] bg-white text-sm font-medium text-[#132238] focus:outline-none focus:ring-2 focus:ring-[#009B9E]"
+                    >
+                      <option value="">None</option>
+                      {getSubCategoryOptions(
+                        editorFashionSection,
+                        editorSubCategory
+                      ).map((opt) => (
+                        <option key={opt} value={opt}>
+                          {opt}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </>
+              )}
+
               <div>
                 <label
                   htmlFor="edit-price"
@@ -951,12 +1286,332 @@ export function AdminProductEditorTab({
             </div>
           </div>
 
-          {/* 2. Dynamic Category Specifications */}
+          {/* 2. Visual Color Selector & Per-Color Photo Uploader */}
+          {supportsVisualColors(product) && (
+            <div
+              data-testid="editor-color-manager"
+              className="bg-white rounded-2xl border border-[#E2E8F0] p-4 sm:p-5 space-y-4"
+            >
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div>
+                  <h3 className="text-sm font-bold text-[#132238]">
+                    2. Colors & Per-Color Photos
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Toggle colors, mark out-of-stock variants, and upload a dedicated photo per color.
+                  </p>
+                </div>
+                <span className="text-xs font-bold text-[#007F82] bg-[#E6F6F6] px-2.5 py-1 rounded-lg tabular-nums">
+                  {editorColors.length} selected
+                </span>
+              </div>
+
+              {/* Preset Palette Chips */}
+              <div className="flex flex-wrap gap-1.5">
+                {PRESET_COLOR_NAMES.map((colorName) => {
+                  const active = editorColors.some(
+                    (c) => c.toLowerCase() === colorName.toLowerCase()
+                  );
+                  const swatch = resolveColorSwatch(
+                    colorName,
+                    settings.color_palette
+                  );
+                  return (
+                    <button
+                      key={colorName}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => {
+                        setEditorColors((prev) => {
+                          const exists = prev.some(
+                            (c) => c.toLowerCase() === colorName.toLowerCase()
+                          );
+                          if (exists) {
+                            return prev.filter(
+                              (c) => c.toLowerCase() !== colorName.toLowerCase()
+                            );
+                          }
+                          return [...prev, colorName];
+                        });
+                      }}
+                      className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full border text-[11px] font-semibold transition cursor-pointer ${
+                        active
+                          ? "bg-[#132238] border-[#132238] text-white"
+                          : "bg-[#F8FAFC] border-[#E2E8F0] text-[#132238] hover:border-[#009B9E]"
+                      }`}
+                    >
+                      {swatch && (
+                        <span
+                          className={`w-3.5 h-3.5 rounded-full border shrink-0 ${
+                            swatch.isLight
+                              ? "border-slate-300"
+                              : "border-black/20"
+                          }`}
+                          style={{ background: swatch.cssValue }}
+                        />
+                      )}
+                      <span>{colorName}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Add Custom Color */}
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <input
+                  type="text"
+                  value={customColorName}
+                  onChange={(e) => setCustomColorName(e.target.value)}
+                  placeholder="Custom color name (e.g., Sage Green)"
+                  className="flex-1 min-w-[180px] h-9 px-3 rounded-lg border border-[#CBD5E1] text-xs text-[#132238] focus:outline-none focus:ring-2 focus:ring-[#009B9E]"
+                />
+                <label className="inline-flex items-center gap-1.5 h-9 px-2.5 rounded-lg border border-[#CBD5E1] bg-white text-[11px] font-semibold text-slate-600 cursor-pointer">
+                  <input
+                    type="color"
+                    value={customColorHex}
+                    onChange={(e) => setCustomColorHex(e.target.value)}
+                    aria-label="Custom color hex"
+                    className="w-5 h-5 rounded cursor-pointer border-0 bg-transparent p-0"
+                  />
+                  <span className="tabular-nums">{customColorHex}</span>
+                </label>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const cleaned = customColorName.trim();
+                    if (!cleaned) return;
+                    setEditorColors((prev) =>
+                      prev.some((c) => c.toLowerCase() === cleaned.toLowerCase())
+                        ? prev
+                        : [...prev, cleaned]
+                    );
+                    if (onSaveSettings && isValidHexColor(customColorHex)) {
+                      const nextPalette = upsertColorPaletteEntry(
+                        settings.color_palette,
+                        cleaned,
+                        customColorHex
+                      );
+                      try {
+                        await onSaveSettings({ color_palette: nextPalette });
+                      } catch {
+                        // Non-fatal: still added to product color list
+                      }
+                    }
+                    setCustomColorName("");
+                  }}
+                  className="h-9 px-3.5 rounded-lg bg-[#009B9E] hover:bg-[#007F82] text-white text-xs font-bold cursor-pointer transition"
+                >
+                  + Add Color
+                </button>
+              </div>
+
+              {/* Per-Color Stock & Photo Manager */}
+              {editorColors.length > 0 && (
+                <div className="space-y-2.5 pt-2 border-t border-[#F1F5F9]">
+                  {editorColors.map((colorName) => {
+                    const swatch = resolveColorSwatch(
+                      colorName,
+                      settings.color_palette
+                    );
+                    const isOos = isColorOutOfStock(
+                      editorOutOfStockColors,
+                      colorName
+                    );
+                    const currentUrl =
+                      Object.entries(editorColorImages).find(
+                        ([k]) => k.toLowerCase() === colorName.toLowerCase()
+                      )?.[1] ?? "";
+                    const isUploadingThis = uploadingColorKey === colorName;
+
+                    return (
+                      <div
+                        key={colorName}
+                        className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <div className="flex items-center gap-2">
+                            {swatch && (
+                              <span
+                                className={`w-5 h-5 rounded-full border shrink-0 ${
+                                  swatch.isLight
+                                    ? "border-slate-300"
+                                    : "border-black/20"
+                                }`}
+                                style={{ background: swatch.cssValue }}
+                              />
+                            )}
+                            <span className="text-xs font-bold text-[#132238]">
+                              {colorName}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditorOutOfStockColors((prev) => {
+                                  const exists = prev.some(
+                                    (c) =>
+                                      c.toLowerCase() === colorName.toLowerCase()
+                                  );
+                                  if (exists) {
+                                    return prev.filter(
+                                      (c) =>
+                                        c.toLowerCase() !==
+                                        colorName.toLowerCase()
+                                    );
+                                  }
+                                  return [...prev, colorName];
+                                });
+                              }}
+                              className={`h-7 px-2.5 rounded-lg border text-[11px] font-bold transition cursor-pointer ${
+                                isOos
+                                  ? "bg-rose-50 border-rose-200 text-[#E11D5A]"
+                                  : "bg-[#E6F6F6] border-[#009B9E]/30 text-[#007F82]"
+                              }`}
+                            >
+                              {isOos ? "Out of Stock" : "In Stock"}
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditorColors((prev) =>
+                                  prev.filter((c) => c !== colorName)
+                                );
+                                setEditorOutOfStockColors((prev) =>
+                                  prev.filter(
+                                    (c) =>
+                                      c.toLowerCase() !== colorName.toLowerCase()
+                                  )
+                                );
+                                setEditorColorImages((prev) => {
+                                  const next: Record<string, string> = {};
+                                  for (const [k, v] of Object.entries(prev)) {
+                                    if (
+                                      k.toLowerCase() !== colorName.toLowerCase()
+                                    ) {
+                                      next[k] = v;
+                                    }
+                                  }
+                                  return next;
+                                });
+                              }}
+                              aria-label={`Remove ${colorName}`}
+                              className="w-7 h-7 rounded-lg border border-[#E2E8F0] bg-white hover:bg-rose-50 hover:text-[#E11D5A] text-slate-500 flex items-center justify-center cursor-pointer"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          {currentUrl && (
+                            <img
+                              src={currentUrl}
+                              alt={`${colorName} preview`}
+                              referrerPolicy="no-referrer"
+                              className="w-9 h-9 rounded-lg object-cover border border-[#E2E8F0] shrink-0 bg-white"
+                            />
+                          )}
+                          <input
+                            type="url"
+                            aria-label={`${colorName} photo URL`}
+                            value={currentUrl}
+                            onChange={(e) => {
+                              const nextUrl = e.target.value;
+                              setEditorColorImages((prev) => {
+                                const next: Record<string, string> = {};
+                                for (const [k, v] of Object.entries(prev)) {
+                                  if (
+                                    k.toLowerCase() !== colorName.toLowerCase()
+                                  ) {
+                                    next[k] = v;
+                                  }
+                                }
+                                if (nextUrl.trim()) {
+                                  next[colorName] = nextUrl;
+                                }
+                                return next;
+                              });
+                            }}
+                            placeholder={`Photo URL for ${colorName}`}
+                            className="flex-1 min-w-0 h-9 px-2.5 rounded-lg border border-[#CBD5E1] bg-white text-xs text-[#132238] focus:outline-none focus:ring-2 focus:ring-[#009B9E]"
+                          />
+                          <input
+                            ref={(el) => {
+                              colorFileRefs.current[colorName] = el;
+                            }}
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={async (e) => {
+                              const file = e.target.files?.[0];
+                              if (!file) return;
+                              setUploadingColorKey(colorName);
+                              try {
+                                const url = await uploadImageToCloudinary(file);
+                                setEditorColorImages((prev) => {
+                                  const next: Record<string, string> = {};
+                                  for (const [k, v] of Object.entries(prev)) {
+                                    if (
+                                      k.toLowerCase() !==
+                                      colorName.toLowerCase()
+                                    ) {
+                                      next[k] = v;
+                                    }
+                                  }
+                                  next[colorName] = url;
+                                  return next;
+                                });
+                                onNotify(
+                                  "success",
+                                  `Uploaded photo for ${colorName} — save changes to apply`
+                                );
+                              } catch (err) {
+                                onNotify(
+                                  "error",
+                                  err instanceof Error
+                                    ? err.message
+                                    : "Upload failed."
+                                );
+                              } finally {
+                                setUploadingColorKey(null);
+                                const inp = colorFileRefs.current[colorName];
+                                if (inp) inp.value = "";
+                              }
+                            }}
+                          />
+                          <button
+                            type="button"
+                            disabled={isUploadingThis}
+                            onClick={() =>
+                              colorFileRefs.current[colorName]?.click()
+                            }
+                            className="inline-flex items-center gap-1 h-9 px-2.5 rounded-lg bg-[#009B9E] hover:bg-[#007F82] disabled:opacity-60 text-white text-[11px] font-bold shrink-0 cursor-pointer"
+                          >
+                            {isUploadingThis ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <CloudUpload className="w-3 h-3" />
+                            )}
+                            <span>Upload</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 3. Dynamic Category Specifications */}
           {specFields.length > 0 && (
             <div className="bg-white rounded-2xl border border-[#E2E8F0] p-4 sm:p-5 space-y-4">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-bold text-[#132238]">
-                  2. Category Specifications ({product.category})
+                  Category Specifications ({product.category})
                 </h3>
                 <span className="text-xs text-slate-500 tabular-nums">
                   {specFields.length} fields

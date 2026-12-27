@@ -8,12 +8,18 @@ import type {
   CustomerDetails,
   OrderRecord,
   OrderStatus,
+  PaymentMethod,
+  PaymentStatus,
   Product,
   PublishStatus,
   StorefrontSettings,
 } from "../types";
 import { normalizeOrderRecord } from "../utils/adminUtils";
-import { formatTagsCsv, normalizeProduct } from "../utils/productUtils";
+import {
+  formatCartItemVariant,
+  formatTagsCsv,
+  normalizeProduct,
+} from "../utils/productUtils";
 import { normalizeStorefrontSettings } from "../utils/settingsUtils";
 
 async function postToSheet<T = { status: string; message?: string }>(
@@ -211,6 +217,41 @@ export async function updateProductTags(
   });
 }
 
+/**
+ * Updates a Fashion product's Sub-Category cell in Google Sheets.
+ * Always sends `"Sub-Category": ""` when cleared so Sheets empties the cell cleanly.
+ */
+export async function updateProductSubCategory(
+  productId: string,
+  subCategory: string
+): Promise<{ status: string; message?: string }> {
+  return postToSheet({
+    action: "updateProduct",
+    id: productId.trim(),
+    updates: {
+      "Sub-Category": subCategory.trim(),
+    },
+  });
+}
+
+/**
+ * Updates a Fashion product's Fashion Section and Sub-Category cells together.
+ * Always explicitly sends "" when cleared so Google Sheets empties the cells cleanly.
+ */
+export async function updateProductFashionTaxonomy(
+  productId: string,
+  taxonomy: { fashionSection: string; subCategory: string }
+): Promise<{ status: string; message?: string }> {
+  return postToSheet({
+    action: "updateProduct",
+    id: productId.trim(),
+    updates: {
+      "Fashion Section": taxonomy.fashionSection.trim(),
+      "Sub-Category": taxonomy.subCategory.trim(),
+    },
+  });
+}
+
 export async function fetchOrders(signal?: AbortSignal): Promise<OrderRecord[]> {
   const url = `${CONFIG.SCRIPT_URL}?action=orders&key=${encodeURIComponent(CONFIG.API_KEY)}`;
   const response = await fetch(url, {
@@ -231,19 +272,34 @@ export async function fetchOrders(signal?: AbortSignal): Promise<OrderRecord[]> 
   return json.data.map((row) => normalizeOrderRecord(row));
 }
 
+export interface CreateOrderOptions {
+  deliveryCharge?: number;
+  paymentMethod?: PaymentMethod;
+  paymentStatus?: PaymentStatus;
+}
+
 export async function createOrder(
   customer: CustomerDetails,
   items: CartItem[],
-  total: number
+  total: number,
+  options?: CreateOrderOptions
 ): Promise<string> {
-  const serializedItems = items.map((item) => ({
-    id: item.product.id,
-    name: item.selectedOption?.trim()
-      ? `${item.product.name} - ${item.selectedOption.trim()}`
-      : item.product.name,
-    qty: item.quantity,
-    price: item.product.effectivePrice ?? 0,
-  }));
+  const serializedItems = items.map((item) => {
+    const size = (item.selectedSize ?? "").trim();
+    const color = (item.selectedColor ?? "").trim();
+    const variant = formatCartItemVariant(item);
+    return {
+      id: item.product.id,
+      name: variant
+        ? `${item.product.name} - ${variant}`
+        : item.product.name,
+      qty: item.quantity,
+      price: item.product.effectivePrice ?? 0,
+      size,
+      color,
+      variant,
+    };
+  });
 
   const result = await postToSheet<ApiOrderCreateResponse>({
     action: "createOrder",
@@ -251,6 +307,16 @@ export async function createOrder(
     customerEmail: (customer.email ?? "").trim(),
     phone: customer.phone.trim(),
     address: customer.address.trim(),
+    pinCode: (customer.pinCode ?? "").trim(),
+    cityDistrict: (customer.cityDistrict ?? "").trim(),
+    state: (customer.state ?? "").trim(),
+    landmark: (customer.landmark ?? "").trim(),
+    addressType: customer.addressType ?? "Home",
+    alternatePhone: (customer.alternatePhone ?? "").trim(),
+    deliveryNote: (customer.deliveryNote ?? "").trim(),
+    deliveryCharge: options?.deliveryCharge ?? 0,
+    paymentMethod: options?.paymentMethod ?? "COD",
+    paymentStatus: options?.paymentStatus ?? "Pending",
     items: serializedItems,
     total,
   });
@@ -269,13 +335,21 @@ export async function createOrder(
 
 export async function updateOrderStatus(
   orderId: string,
-  status: OrderStatus
+  status: OrderStatus,
+  extras?: { paymentStatus?: PaymentStatus; trackingId?: string }
 ): Promise<{ status: string; message?: string }> {
-  return postToSheet({
+  const payload: Record<string, unknown> = {
     action: "updateOrderStatus",
     orderId: orderId.trim(),
     status,
-  });
+  };
+  if (extras?.paymentStatus !== undefined) {
+    payload.paymentStatus = extras.paymentStatus;
+  }
+  if (extras?.trackingId !== undefined) {
+    payload.trackingId = extras.trackingId.trim();
+  }
+  return postToSheet(payload);
 }
 
 export async function fetchSettings(

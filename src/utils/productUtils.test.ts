@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  applyCatalogFilters,
   buildWhatsAppOrderUrl,
   calculateCartTotals,
   calculateDiscountPercent,
@@ -9,8 +10,14 @@ import {
   filterPublishedProducts,
   formatINR,
   formatTagsCsv,
+  getDistinctAttributeCounts,
+  getFashionSectionCounts,
+  getPerfumeKeywordChips,
   getPopulatedHomepageSections,
+  getPopulatedSubCategories,
   getProductsBySectionTag,
+  getSubCategoryCounts,
+  getSubCategoryCountsForSection,
   hasProductTag,
   normalizeProduct,
   parseImageUrls,
@@ -199,7 +206,10 @@ test("calculateCartTotals and buildWhatsAppOrderUrl generate accurate checkout d
   assert.ok(decoded.includes("Product 1: ZOODI Oversized T-Shirt (ZD-FSH-001)"));
   assert.ok(decoded.includes("Option/Size: L"));
   assert.ok(decoded.includes("Price: ₹400 x2"));
-  assert.ok(decoded.includes("Total Amount: ₹2,099"));
+  assert.ok(decoded.includes("Items Subtotal: ₹2,099"));
+  assert.ok(decoded.includes("Delivery Charge: FREE"));
+  assert.ok(decoded.includes("Payment Method: COD"));
+  assert.ok(decoded.includes("Grand Total: ₹2,099"));
   assert.ok(decoded.includes("Customer Details:"));
   assert.ok(decoded.includes("Name: Arjun"));
   assert.ok(decoded.includes("Phone: 9876543210"));
@@ -207,15 +217,32 @@ test("calculateCartTotals and buildWhatsAppOrderUrl generate accurate checkout d
   assert.ok(decoded.includes("Address: 12 MG Road, Kochi 682001"));
 
   const singleUrl = buildWhatsAppOrderUrl(
-    [{ product: tee, quantity: 2, selectedOption: "L" }],
+    [
+      {
+        product: tee,
+        quantity: 2,
+        selectedOption: "L",
+        selectedSize: "L",
+        selectedColor: "Black",
+      },
+    ],
     {
       name: "Meera",
       phone: "9876543210",
       email: "",
       address: "Flat 4B, Calicut 673001",
+      pinCode: "673001",
+      addressType: "Home",
     },
-    "ORD-654321"
+    "ORD-654321",
+    {
+      deliveryCharge: 60,
+      paymentMethod: "UPI",
+      grandTotal: 860,
+      supportWhatsApp: "919999988888",
+    }
   );
+  assert.ok(singleUrl.startsWith("https://wa.me/919999988888?text="));
   const singleDecoded = decodeURIComponent(singleUrl);
   assert.equal(
     singleDecoded.split("?text=")[1],
@@ -224,16 +251,23 @@ test("calculateCartTotals and buildWhatsAppOrderUrl generate accurate checkout d
       "Order ID: ORD-654321",
       "",
       "Product: ZOODI Oversized T-Shirt (ZD-FSH-001)",
-      "Option/Size: L",
+      "Size: L",
+      "Color: Black",
       "Quantity: 2",
       "Price: ₹400 x2",
-      "Total Amount: ₹800",
+      "",
+      "Items Subtotal: ₹800",
+      "Delivery Charge: ₹60",
+      "Payment Method: UPI",
+      "Grand Total: ₹860",
       "",
       "Customer Details:",
       "Name: Meera",
       "Phone: 9876543210",
       "Email: N/A",
       "Address: Flat 4B, Calicut 673001",
+      "PIN Code: 673001",
+      "Address Type: Home",
     ].join("\n")
   );
 });
@@ -322,5 +356,308 @@ test("getPopulatedHomepageSections includes ONLY Published products matching eac
       { title: "New Arrivals", ids: ["P4"] },
       { title: "Featured", ids: ["P1"] },
     ]
+  );
+});
+
+test("normalizeProduct reads Sub-Category case-insensitively and excludes it from specs", () => {
+  const p1 = normalizeProduct({
+    Category: "Fashion",
+    "Product ID": "F1",
+    "Product Name": "Heavy Tee",
+    "sub-category": "  T-Shirt ",
+    Publish: "Published",
+    Fabric: "Cotton",
+  });
+  assert.equal(p1.subCategory, "T-Shirt");
+  assert.ok(!p1.specs.some((s) => s.label.toLowerCase().includes("sub-category")));
+  assert.ok(p1.specs.some((s) => s.label === "Fabric"));
+});
+
+test("applyCatalogFilters handles smart search, multi-select sub-categories, tags, stock, and price sort", () => {
+  const catalog = [
+    normalizeProduct({
+      Category: "Fashion",
+      "Product ID": "F1",
+      "Product Name": "Heavyweight Box Tee",
+      "Sub-Category": "T-Shirt",
+      "Product Style": "Oversized Streetwear",
+      Tags: "Trending",
+      "Price (INR)": 500,
+      "Discount Price (INR)": 400,
+      "Stock Quantity": 12,
+      Status: "In Stock",
+      Publish: "Published",
+    }),
+    normalizeProduct({
+      Category: "Fashion",
+      "Product ID": "F2",
+      "Product Name": "Zip Fleece",
+      "Sub-category": "Hoodie",
+      Tags: "New Arrivals",
+      "Price (INR)": 1200,
+      "Stock Quantity": 0,
+      Status: "Out of Stock",
+      Publish: "Published",
+    }),
+    normalizeProduct({
+      Category: "Fashion",
+      "Product ID": "F3",
+      "Product Name": "Draft Cargo",
+      "Sub-Category": "Track Pant",
+      "Price (INR)": 800,
+      Publish: "Draft",
+    }),
+    normalizeProduct({
+      Category: "Perfume",
+      "Product ID": "P1",
+      "Product Name": "Amber Oud",
+      "Price (INR)": 999,
+      Status: "In Stock",
+      Publish: "Published",
+    }),
+  ];
+
+  const published = filterPublishedProducts(catalog);
+
+  // Smart search matches Sub-Category, Product Style, and Tags
+  assert.deepEqual(
+    applyCatalogFilters(published, { category: "All", searchQuery: "hoodie" }).map(
+      (p) => p.id
+    ),
+    ["F2"]
+  );
+  assert.deepEqual(
+    applyCatalogFilters(published, {
+      category: "All",
+      searchQuery: "oversized streetwear",
+    }).map((p) => p.id),
+    ["F1"]
+  );
+  assert.deepEqual(
+    applyCatalogFilters(published, {
+      category: "All",
+      searchQuery: "trending",
+    }).map((p) => p.id),
+    ["F1"]
+  );
+
+  // Multi-select sub-categories
+  assert.deepEqual(
+    applyCatalogFilters(published, {
+      category: "Fashion",
+      subCategories: ["t-shirt", "Hoodie"],
+    }).map((p) => p.id),
+    ["F1", "F2"]
+  );
+
+  // In stock only
+  assert.deepEqual(
+    applyCatalogFilters(published, {
+      category: "Fashion",
+      inStockOnly: true,
+    }).map((p) => p.id),
+    ["F1"]
+  );
+
+  // Price sort ascending & descending
+  assert.deepEqual(
+    applyCatalogFilters(published, {
+      category: "All",
+      sortBy: "price_asc",
+    }).map((p) => p.id),
+    ["F1", "P1", "F2"]
+  );
+  assert.deepEqual(
+    applyCatalogFilters(published, {
+      category: "All",
+      sortBy: "price_desc",
+    }).map((p) => p.id),
+    ["F2", "P1", "F1"]
+  );
+
+  // Live Published counts & populated inline strip
+  const counts = getSubCategoryCounts(catalog, [
+    "T-Shirt",
+    "Hoodie",
+    "Track Pant",
+    "Shirt",
+  ]);
+  assert.deepEqual(counts, [
+    { name: "T-Shirt", count: 1 },
+    { name: "Hoodie", count: 1 },
+    { name: "Track Pant", count: 0 }, // Draft excluded
+    { name: "Shirt", count: 0 },
+  ]);
+
+  assert.deepEqual(
+    getPopulatedSubCategories(catalog, [
+      "T-Shirt",
+      "Hoodie",
+      "Track Pant",
+      "Shirt",
+    ]),
+    [
+      { name: "T-Shirt", count: 1 },
+      { name: "Hoodie", count: 1 },
+    ]
+  );
+});
+
+test("3-level Fashion drill-down counts, Sleeve/Fit filters, and flat Perfume filters work accurately", () => {
+  const catalog = [
+    normalizeProduct({
+      Category: "Fashion",
+      "Product ID": "F-M1",
+      "Product Name": "Classic Oxford Shirt",
+      "fashion section": "Men",
+      "Sub-Category": "Shirt",
+      "Sleeve Type": "Full Sleeve",
+      "Fit Type": "Regular Fit",
+      Publish: "Published",
+    }),
+    normalizeProduct({
+      Category: "Fashion",
+      "Product ID": "F-M2",
+      "Product Name": "Drop Shoulder Tee",
+      "Fashion Section": "Men",
+      "Sub-Category": "T-Shirt",
+      "Sleeve Type": "Half Sleeve",
+      "Fit Type": "Oversized Fit",
+      Publish: "Published",
+    }),
+    normalizeProduct({
+      Category: "Fashion",
+      "Product ID": "F-W1",
+      "Product Name": "Floral Maxi Dress",
+      "Fashion Section": "Women",
+      "Sub-Category": "Maxi",
+      Publish: "Published",
+    }),
+    normalizeProduct({
+      Category: "Fashion",
+      "Product ID": "F-DRAFT",
+      "Product Name": "Draft Men Kurta",
+      "Fashion Section": "Men",
+      "Sub-Category": "Kurta",
+      Publish: "Draft",
+    }),
+    normalizeProduct({
+      Category: "Perfume",
+      "Product ID": "P-OUD",
+      "Product Name": "Royal Oud Intense",
+      Brand: "ZOODI",
+      "Concentration (EDP/EDT/Attar)": "EDP",
+      Gender: "Unisex",
+      "Fragrance Notes / Scent": "Oud, Amber, Sandalwood",
+      Publish: "Published",
+    }),
+    normalizeProduct({
+      Category: "Perfume",
+      "Product ID": "P-ROSE",
+      "Product Name": "Velvet Bloom",
+      Brand: "Luxe",
+      "Concentration (EDP/EDT/Attar)": "Attar",
+      Gender: "Women",
+      "Fragrance Notes / Scent": "Rose, Musk, Vanilla",
+      Publish: "Published",
+    }),
+  ];
+
+  // Fashion Section excluded from specs; Sleeve/Fit/Perfume attrs retained in product fields
+  assert.equal(catalog[0].fashionSection, "Men");
+  assert.ok(!catalog[0].specs.some((s) => s.label.toLowerCase() === "fashion section"));
+  assert.equal(catalog[0].sleeveType, "Full Sleeve");
+  assert.equal(catalog[0].fitType, "Regular Fit");
+  assert.equal(catalog[4].concentration, "EDP");
+  assert.equal(catalog[4].gender, "Unisex");
+  assert.equal(catalog[4].fragranceNotes, "Oud, Amber, Sandalwood");
+
+  const published = filterPublishedProducts(catalog);
+
+  // Level 2 section counts (Published only)
+  assert.deepEqual(
+    getFashionSectionCounts(published, "Fashion", [
+      "Men",
+      "Women",
+      "Kids",
+      "Unisex",
+    ]),
+    [
+      { name: "Men", count: 2 },
+      { name: "Women", count: 1 },
+      { name: "Kids", count: 0 },
+      { name: "Unisex", count: 0 },
+    ]
+  );
+
+  // Level 3 sub-category counts scoped to Men
+  assert.deepEqual(
+    getSubCategoryCountsForSection(published, "Fashion", "Men", [
+      "Shirt",
+      "T-Shirt",
+      "Kurta",
+    ]),
+    [
+      { name: "Shirt", count: 1 },
+      { name: "T-Shirt", count: 1 },
+      { name: "Kurta", count: 0 },
+    ]
+  );
+
+  // Fashion filtering by Section + Sleeve + Fit
+  assert.deepEqual(
+    applyCatalogFilters(published, {
+      category: "Fashion",
+      fashionSection: "Men",
+      sleeveTypes: ["Full Sleeve"],
+      fitTypes: ["Regular Fit"],
+    }).map((p) => p.id),
+    ["F-M1"]
+  );
+
+  // Smart search matches Fashion Section & Fragrance Notes & Concentration
+  assert.deepEqual(
+    applyCatalogFilters(published, {
+      category: "All",
+      searchQuery: "sandalwood",
+    }).map((p) => p.id),
+    ["P-OUD"]
+  );
+  assert.deepEqual(
+    applyCatalogFilters(published, {
+      category: "All",
+      searchQuery: "attar",
+    }).map((p) => p.id),
+    ["P-ROSE"]
+  );
+  assert.deepEqual(
+    applyCatalogFilters(published, {
+      category: "Fashion",
+      searchQuery: "women",
+    }).map((p) => p.id),
+    ["F-W1"]
+  );
+
+  // Perfume flat chips & keyword filters
+  assert.deepEqual(
+    getDistinctAttributeCounts(published, "Perfume", (p) => p.concentration),
+    [
+      { name: "Attar", count: 1 },
+      { name: "EDP", count: 1 },
+    ]
+  );
+  const kwChips = getPerfumeKeywordChips(published);
+  assert.ok(kwChips.some((k) => k.name === "Oud" && k.count === 1));
+  assert.ok(kwChips.some((k) => k.name === "Rose" && k.count === 1));
+
+  assert.deepEqual(
+    applyCatalogFilters(published, {
+      category: "Perfume",
+      brands: ["ZOODI"],
+      concentrations: ["EDP"],
+      genders: ["Unisex"],
+      perfumeKeywords: ["Oud"],
+    }).map((p) => p.id),
+    ["P-OUD"]
   );
 });

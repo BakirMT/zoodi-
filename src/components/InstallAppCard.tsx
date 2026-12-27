@@ -49,13 +49,14 @@ export function InstallAppCard() {
                 Get faster home-screen access and a full-screen shopping experience.
               </p>
             ) : (
-              <p className="text-xs text-slate-600 mt-0.5 inline-flex items-center flex-wrap gap-1">
-                <span>Tap</span>
+              <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
                 <Share
-                  className="w-3.5 h-3.5 text-[#009B9E] inline shrink-0"
+                  className="w-3.5 h-3.5 text-[#009B9E] inline mr-1 -mt-0.5 shrink-0"
                   aria-hidden="true"
                 />
-                <span>Share → Add to Home Screen to install ZOODI.</span>
+                <span>
+                  iPhone-ൽ ആപ്പും നോട്ടിഫിക്കേഷനും ലഭിക്കാൻ Share → Add to Home Screen ചെയ്ത് ഹോം സ്ക്രീനിൽ നിന്ന് തുറന്നശേഷം Enable Notifications അമർത്തുക.
+                </span>
               </p>
             )}
           </div>

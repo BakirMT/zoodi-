@@ -1,50 +1,69 @@
 import { useState } from "react";
 import { ChevronLeft, Minus, Plus, ShoppingBag, Trash2 } from "lucide-react";
-import type { CartItem, CustomerDetails } from "../types";
-import { calculateCartTotals, formatINR } from "../utils/productUtils";
+import type {
+  CartItem,
+  CustomerDetails,
+  SavedAddress,
+  StorefrontSettings,
+} from "../types";
+import { calculateDeliverySummary } from "../utils/addressUtils";
+import {
+  calculateCartTotals,
+  formatCartItemVariant,
+  formatINR,
+  getCartLineKey,
+} from "../utils/productUtils";
 import { CheckoutModal } from "./CheckoutModal";
 import { ProductVisual } from "./ProductVisual";
 import { WhatsAppIcon } from "./WhatsAppIcon";
 
 interface CartDrawerProps {
   items: CartItem[];
+  settings: StorefrontSettings;
   initialCustomerDetails: CustomerDetails;
   userEmail?: string;
-  savedAddresses?: string[];
+  savedAddresses: SavedAddress[];
+  onSaveAddress: (
+    address: Omit<SavedAddress, "id" | "updatedAt"> & { id?: string }
+  ) => Promise<void>;
+  onDeleteAddress: (id: string) => Promise<void>;
+  onSetDefaultAddress: (id: string) => Promise<void>;
   onOrderCreated: (orderId: string, customer: CustomerDetails) => void;
   onBack: () => void;
-  onUpdateQty: (
-    productId: string,
-    selectedOption: string | undefined,
-    delta: number
-  ) => void;
-  onRemoveItem: (productId: string, selectedOption: string | undefined) => void;
+  onUpdateQty: (lineKey: string, delta: number) => void;
+  onRemoveItem: (lineKey: string) => void;
   onClearAll: () => void;
   onContinueShopping: () => void;
+  onNotify?: (type: "success" | "error" | "info", text: string) => void;
 }
 
 export function CartDrawer({
   items,
+  settings,
   initialCustomerDetails,
   userEmail = "",
-  savedAddresses = [],
+  savedAddresses,
+  onSaveAddress,
+  onDeleteAddress,
+  onSetDefaultAddress,
   onOrderCreated,
   onBack,
   onUpdateQty,
   onRemoveItem,
   onClearAll,
   onContinueShopping,
+  onNotify,
 }: CartDrawerProps) {
   const [checkoutOpen, setCheckoutOpen] = useState(false);
 
   const totals = calculateCartTotals(items);
+  const delivery = calculateDeliverySummary(totals.subtotal, settings);
 
   return (
     <section
       aria-label="Shopping cart"
       className="max-w-3xl mx-auto px-3 sm:px-6 pt-3 pb-28 md:pb-12"
     >
-      {/* Header matching Screen 03 */}
       <div className="flex items-center justify-between gap-2 pb-4 border-b border-[#E2E8F0]">
         <div className="flex items-center gap-2 min-w-0">
           <button
@@ -97,10 +116,12 @@ export function CartDrawer({
           {/* Cart Item List */}
           <div className="space-y-3">
             {items.map((item) => {
-              const key = `${item.product.id}__${item.selectedOption || ""}`;
+              const key = getCartLineKey(item);
+              const variant = formatCartItemVariant(item);
               return (
                 <div
                   key={key}
+                  data-testid={`cart-line-${key}`}
                   className="bg-white rounded-2xl border border-[#E2E8F0] p-3 sm:p-4 flex gap-3.5 items-start"
                 >
                   <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-xl overflow-hidden shrink-0 border border-[#E2E8F0]">
@@ -117,10 +138,12 @@ export function CartDrawer({
                     </h3>
                     <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-xs text-slate-500">
                       <span className="tabular-nums font-medium">{item.product.id}</span>
-                      {item.selectedOption && (
+                      {variant && (
                         <>
                           <span aria-hidden="true">&bull;</span>
-                          <span>Option: {item.selectedOption}</span>
+                          <span className="font-semibold text-[#132238]">
+                            {variant}
+                          </span>
                         </>
                       )}
                     </div>
@@ -132,9 +155,7 @@ export function CartDrawer({
                       <div className="inline-flex items-center gap-1 bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl p-0.5">
                         <button
                           type="button"
-                          onClick={() =>
-                            onUpdateQty(item.product.id, item.selectedOption, -1)
-                          }
+                          onClick={() => onUpdateQty(key, -1)}
                           aria-label={`Decrease quantity for ${item.product.name}`}
                           className="w-8 h-8 rounded-lg flex items-center justify-center text-[#132238] hover:bg-white transition cursor-pointer"
                         >
@@ -148,9 +169,7 @@ export function CartDrawer({
                         </span>
                         <button
                           type="button"
-                          onClick={() =>
-                            onUpdateQty(item.product.id, item.selectedOption, 1)
-                          }
+                          onClick={() => onUpdateQty(key, 1)}
                           aria-label={`Increase quantity for ${item.product.name}`}
                           className="w-8 h-8 rounded-lg flex items-center justify-center text-[#132238] hover:bg-white transition cursor-pointer"
                         >
@@ -160,9 +179,7 @@ export function CartDrawer({
 
                       <button
                         type="button"
-                        onClick={() =>
-                          onRemoveItem(item.product.id, item.selectedOption)
-                        }
+                        onClick={() => onRemoveItem(key)}
                         aria-label={`Remove ${item.product.name} from cart`}
                         className="w-9 h-9 rounded-xl flex items-center justify-center text-slate-400 hover:text-[#E11D5A] hover:bg-rose-50 transition cursor-pointer"
                       >
@@ -185,8 +202,21 @@ export function CartDrawer({
             </div>
             <div className="flex items-center justify-between text-sm text-slate-600">
               <span>Delivery</span>
-              <span className="font-bold text-[#009B9E]">FREE</span>
+              <span
+                className={`font-bold tabular-nums ${
+                  delivery.isFreeDelivery ? "text-[#009B9E]" : "text-[#132238]"
+                }`}
+              >
+                {delivery.isFreeDelivery
+                  ? "FREE"
+                  : formatINR(delivery.deliveryCharge)}
+              </span>
             </div>
+            {delivery.amountLeftForFreeDelivery > 0 && (
+              <p className="text-xs font-semibold text-[#007F82] bg-[#E6F6F6] rounded-lg px-3 py-1.5">
+                Add {formatINR(delivery.amountLeftForFreeDelivery)} more for FREE delivery
+              </p>
+            )}
             <div className="border-t border-[#E2E8F0] pt-3 flex items-center justify-between">
               <span className="text-base font-bold text-[#132238]">
                 Total Amount
@@ -195,17 +225,12 @@ export function CartDrawer({
                 data-testid="cart-total-amount"
                 className="text-lg font-extrabold text-[#132238] tabular-nums"
               >
-                {formatINR(totals.total)}
+                {formatINR(delivery.grandTotal)}
               </span>
             </div>
-            {totals.hasUnpricedItems && (
-              <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-                Some items are priced on request — final total will be confirmed on WhatsApp.
-              </p>
-            )}
           </div>
 
-          {/* Primary WhatsApp Order Button -> opens shared CheckoutModal */}
+          {/* Primary Checkout Button */}
           <div className="space-y-2.5 pt-1">
             <button
               type="button"
@@ -214,7 +239,7 @@ export function CartDrawer({
               className="w-full h-13 rounded-xl bg-[#009B9E] hover:bg-[#007F82] active:scale-[0.99] text-white text-sm sm:text-base font-bold inline-flex items-center justify-center gap-2 shadow-md shadow-[#009B9E]/20 transition cursor-pointer"
             >
               <WhatsAppIcon className="w-5 h-5" />
-              <span>Order via WhatsApp</span>
+              <span>Proceed to Checkout</span>
             </button>
 
             <button
@@ -232,9 +257,13 @@ export function CartDrawer({
         open={checkoutOpen}
         mode="cart"
         items={items}
+        settings={settings}
         initialCustomerDetails={initialCustomerDetails}
         userEmail={userEmail}
         savedAddresses={savedAddresses}
+        onSaveAddress={onSaveAddress}
+        onDeleteAddress={onDeleteAddress}
+        onSetDefaultAddress={onSetDefaultAddress}
         onClose={() => setCheckoutOpen(false)}
         onOrderCreated={onOrderCreated}
         onUpdateCartQty={onUpdateQty}
@@ -243,6 +272,7 @@ export function CartDrawer({
           setCheckoutOpen(false);
           onContinueShopping();
         }}
+        onNotify={onNotify}
       />
     </section>
   );

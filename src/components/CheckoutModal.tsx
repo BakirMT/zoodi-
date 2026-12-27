@@ -1,21 +1,38 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  Check,
   CheckCircle2,
+  Copy,
+  ExternalLink,
   Loader2,
-  MapPin,
   Minus,
   Plus,
+  Truck,
   X,
 } from "lucide-react";
 import { createOrder } from "../services/api";
-import type { CartItem, CustomerDetails } from "../types";
+import type {
+  CartItem,
+  CustomerDetails,
+  PaymentMethod,
+  SavedAddress,
+  StorefrontSettings,
+} from "../types";
+import {
+  buildUpiPaymentUrl,
+  calculateDeliverySummary,
+  formatFullAddress,
+} from "../utils/addressUtils";
 import {
   buildWhatsAppOrderUrl,
   calculateCartTotals,
+  formatCartItemVariant,
   formatINR,
-  validateIndianPhone,
+  getCartLineKey,
 } from "../utils/productUtils";
+import { isSettingTrue } from "../utils/settingsUtils";
 import { ProductVisual } from "./ProductVisual";
+import { SavedAddressesManager } from "./SavedAddressesManager";
 import { WhatsAppIcon } from "./WhatsAppIcon";
 import { ZoodiLogo } from "./ZoodiLogo";
 
@@ -23,24 +40,30 @@ interface CheckoutModalProps {
   open: boolean;
   mode: "direct" | "cart";
   items: CartItem[];
+  settings: StorefrontSettings;
   initialCustomerDetails: CustomerDetails;
   userEmail?: string;
-  savedAddresses?: string[];
+  savedAddresses: SavedAddress[];
+  onSaveAddress: (
+    address: Omit<SavedAddress, "id" | "updatedAt"> & { id?: string }
+  ) => Promise<void>;
+  onDeleteAddress: (id: string) => Promise<void>;
+  onSetDefaultAddress: (id: string) => Promise<void>;
   onClose: () => void;
   onOrderCreated: (orderId: string, customer: CustomerDetails) => void;
-  onUpdateCartQty?: (
-    productId: string,
-    selectedOption: string | undefined,
-    delta: number
-  ) => void;
+  onUpdateCartQty?: (lineKey: string, delta: number) => void;
   onClearCartAfterOrder?: () => void;
   onContinueShopping?: () => void;
+  onNotify?: (type: "success" | "error" | "info", text: string) => void;
 }
 
 interface ConfirmedOrderState {
   orderId: string;
   items: CartItem[];
+  subtotal: number;
+  deliveryCharge: number;
   total: number;
+  paymentMethod: PaymentMethod;
   customer: CustomerDetails;
   whatsAppUrl: string;
 }
@@ -63,62 +86,78 @@ export function CheckoutModal({
   open,
   mode,
   items,
+  settings,
   initialCustomerDetails,
   userEmail = "",
-  savedAddresses = [],
+  savedAddresses,
+  onSaveAddress,
+  onDeleteAddress,
+  onSetDefaultAddress,
   onClose,
   onOrderCreated,
   onUpdateCartQty,
   onClearCartAfterOrder,
   onContinueShopping,
+  onNotify,
 }: CheckoutModalProps) {
+  const codEnabled = isSettingTrue(settings.cod_enabled);
+  const upiId = settings.upi_id.trim();
+  const upiEnabled = isSettingTrue(settings.upi_enabled) && upiId.length > 0;
+
   const [directQuantity, setDirectQuantity] = useState(1);
-  const [customer, setCustomer] = useState<CustomerDetails>({
-    name: initialCustomerDetails.name || "",
-    phone: initialCustomerDetails.phone || "",
-    address: initialCustomerDetails.address || "",
-    email: initialCustomerDetails.email || userEmail || "",
-  });
-  const [touched, setTouched] = useState({
-    name: false,
-    phone: false,
-    address: false,
-  });
+  const [selectedAddressId, setSelectedAddressId] = useState<string | null>(null);
+  const [customerEmail, setCustomerEmail] = useState(
+    initialCustomerDetails.email || userEmail || ""
+  );
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(() =>
+    codEnabled ? "COD" : upiEnabled ? "UPI" : "COD"
+  );
+  const [copiedUpi, setCopiedUpi] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState("");
   const [confirmedOrder, setConfirmedOrder] =
     useState<ConfirmedOrderState | null>(null);
 
-  const uniqueSavedAddresses = useMemo(() => {
-    const seen = new Set<string>();
-    const list: string[] = [];
-    for (const raw of savedAddresses) {
-      const cleaned = raw.trim();
-      if (!cleaned) continue;
-      const key = cleaned.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      list.push(cleaned);
-    }
-    return list;
-  }, [savedAddresses]);
-
   useEffect(() => {
     if (!open) return;
-    setDirectQuantity(items[0]?.quantity && items[0].quantity > 0 ? items[0].quantity : 1);
-    setCustomer({
-      name: initialCustomerDetails.name || "",
-      phone: initialCustomerDetails.phone || "",
-      address: initialCustomerDetails.address || "",
-      email: initialCustomerDetails.email || userEmail || "",
-    });
-    setTouched({ name: false, phone: false, address: false });
+    setDirectQuantity(
+      items[0]?.quantity && items[0].quantity > 0 ? items[0].quantity : 1
+    );
+    setCustomerEmail(initialCustomerDetails.email || userEmail || "");
+    setPaymentMethod(codEnabled ? "COD" : upiEnabled ? "UPI" : "COD");
+    setCopiedUpi(false);
     setFormError("");
     setSubmitting(false);
     setConfirmedOrder(null);
+    const defaultAddr =
+      savedAddresses.find((a) => a.isDefault) ?? savedAddresses[0] ?? null;
+    setSelectedAddressId(defaultAddr?.id ?? null);
     // Reset cleanly when opened for a new checkout session
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, mode, userEmail]);
+
+  // Keep selected address valid if addresses list updates (e.g., after adding one inside checkout)
+  useEffect(() => {
+    if (!open) return;
+    if (
+      selectedAddressId &&
+      savedAddresses.some((a) => a.id === selectedAddressId)
+    ) {
+      return;
+    }
+    const nextDefault =
+      savedAddresses.find((a) => a.isDefault) ?? savedAddresses[0] ?? null;
+    setSelectedAddressId(nextDefault?.id ?? null);
+  }, [open, savedAddresses, selectedAddressId]);
+
+  // Keep payment method valid if settings toggle COD/UPI off
+  useEffect(() => {
+    if (paymentMethod === "UPI" && !upiEnabled && codEnabled) {
+      setPaymentMethod("COD");
+    } else if (paymentMethod === "COD" && !codEnabled && upiEnabled) {
+      setPaymentMethod("UPI");
+    }
+  }, [paymentMethod, codEnabled, upiEnabled]);
 
   useEffect(() => {
     if (!open) return;
@@ -142,68 +181,105 @@ export function CheckoutModal({
   }, [mode, items, directQuantity]);
 
   const totals = useMemo(() => calculateCartTotals(activeItems), [activeItems]);
+  const delivery = useMemo(
+    () => calculateDeliverySummary(totals.subtotal, settings),
+    [totals.subtotal, settings]
+  );
 
   if (!open) return null;
 
-  const trimmedName = customer.name.trim();
-  const trimmedPhone = customer.phone.trim();
-  const trimmedEmail = (customer.email ?? "").trim();
-  const trimmedAddress = customer.address.trim();
+  const selectedAddress =
+    savedAddresses.find((a) => a.id === selectedAddressId) ?? null;
 
-  const nameError = !trimmedName ? "Full name is required." : "";
-  const phoneError = !trimmedPhone
-    ? "Phone number is required."
-    : !validateIndianPhone(trimmedPhone)
-      ? "Enter a valid 10-digit Indian mobile number."
-      : "";
-  const addressError = !trimmedAddress ? "Delivery address is required." : "";
+  const upiUrl = upiEnabled
+    ? buildUpiPaymentUrl({
+        upiId,
+        amount: delivery.grandTotal,
+        payeeName: "ZOODI Collection",
+        note: "ZOODI Order",
+      })
+    : "";
 
-  const isFormValid =
-    !nameError && !phoneError && !addressError && activeItems.length > 0;
+  const handleCopyUpi = async () => {
+    try {
+      await navigator.clipboard.writeText(upiId);
+      setCopiedUpi(true);
+      onNotify?.("success", "UPI ID copied");
+      window.setTimeout(() => setCopiedUpi(false), 2000);
+    } catch {
+      onNotify?.("info", `UPI ID: ${upiId}`);
+    }
+  };
 
   const handleAdjustQuantity = (item: CartItem, delta: number) => {
     if (mode === "direct") {
       setDirectQuantity((prev) => Math.max(1, prev + delta));
     } else if (onUpdateCartQty) {
       if (item.quantity + delta >= 1) {
-        onUpdateCartQty(item.product.id, item.selectedOption, delta);
+        onUpdateCartQty(getCartLineKey(item), delta);
       }
     }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setTouched({ name: true, phone: true, address: true });
 
-    if (!isFormValid) {
-      setFormError(
-        nameError || phoneError || addressError || "Please complete all required fields."
-      );
+    if (!selectedAddress) {
+      setFormError("Please add and select a delivery address to continue.");
+      return;
+    }
+    if (activeItems.length === 0) {
+      setFormError("No items in this order.");
       return;
     }
 
     const orderCustomer: CustomerDetails = {
-      name: trimmedName,
-      phone: trimmedPhone,
-      email: trimmedEmail,
-      address: trimmedAddress,
+      name: selectedAddress.fullName.trim(),
+      phone: selectedAddress.mobile.trim(),
+      email: customerEmail.trim(),
+      address: formatFullAddress(selectedAddress),
+      pinCode: selectedAddress.pinCode.trim(),
+      cityDistrict: selectedAddress.cityDistrict.trim(),
+      state: selectedAddress.state.trim(),
+      landmark: (selectedAddress.landmark ?? "").trim(),
+      addressType: selectedAddress.addressType,
+      alternatePhone: (selectedAddress.alternatePhone ?? "").trim(),
+      deliveryNote: (selectedAddress.deliveryNote ?? "").trim(),
     };
 
     setSubmitting(true);
     setFormError("");
 
     try {
-      const orderId = await createOrder(orderCustomer, activeItems, totals.total);
+      const orderId = await createOrder(
+        orderCustomer,
+        activeItems,
+        delivery.grandTotal,
+        {
+          deliveryCharge: delivery.deliveryCharge,
+          paymentMethod,
+          paymentStatus: "Pending",
+        }
+      );
       const whatsAppUrl = buildWhatsAppOrderUrl(
         activeItems,
         orderCustomer,
-        orderId
+        orderId,
+        {
+          deliveryCharge: delivery.deliveryCharge,
+          paymentMethod,
+          grandTotal: delivery.grandTotal,
+          supportWhatsApp: settings.support_whatsapp,
+        }
       );
       onOrderCreated(orderId, orderCustomer);
       setConfirmedOrder({
         orderId,
         items: activeItems,
-        total: totals.total,
+        subtotal: totals.subtotal,
+        deliveryCharge: delivery.deliveryCharge,
+        total: delivery.grandTotal,
+        paymentMethod,
         customer: orderCustomer,
         whatsAppUrl,
       });
@@ -263,7 +339,7 @@ export function CheckoutModal({
               <p className="text-xs text-slate-500 mt-0.5">
                 {mode === "direct"
                   ? "Confirm this item without affecting your cart."
-                  : "Review your cart and confirm delivery details."}
+                  : "Review your cart, address, and payment method."}
               </p>
             )}
           </div>
@@ -302,7 +378,7 @@ export function CheckoutModal({
                   {confirmedOrder.orderId}
                 </p>
                 <p className="text-sm text-slate-600 max-w-sm mx-auto">
-                  Your order has been saved. Use the button below to send the confirmation message on WhatsApp.
+                  Your order is saved. Tap below to send the confirmation message on WhatsApp.
                 </p>
               </div>
 
@@ -314,9 +390,10 @@ export function CheckoutModal({
                 <div className="space-y-2">
                   {confirmedOrder.items.map((item) => {
                     const unit = item.product.effectivePrice;
+                    const variant = formatCartItemVariant(item);
                     return (
                       <div
-                        key={`${item.product.id}__${item.selectedOption || ""}`}
+                        key={getCartLineKey(item)}
                         className="flex items-start justify-between gap-3 text-sm"
                       >
                         <div className="min-w-0">
@@ -325,7 +402,7 @@ export function CheckoutModal({
                           </p>
                           <p className="text-xs text-slate-500 tabular-nums">
                             {item.product.id}
-                            {item.selectedOption ? ` • ${item.selectedOption}` : ""}
+                            {variant ? ` • ${variant}` : ""}
                             {` • Qty: ${item.quantity}`}
                           </p>
                         </div>
@@ -336,8 +413,32 @@ export function CheckoutModal({
                     );
                   })}
                 </div>
+                <div className="pt-2 border-t border-[#E2E8F0] space-y-1 text-xs">
+                  <div className="flex justify-between text-slate-600">
+                    <span>Subtotal</span>
+                    <span className="tabular-nums font-semibold">
+                      {formatINR(confirmedOrder.subtotal)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-slate-600">
+                    <span>Delivery Charge</span>
+                    <span className="tabular-nums font-semibold">
+                      {confirmedOrder.deliveryCharge === 0
+                        ? "FREE"
+                        : formatINR(confirmedOrder.deliveryCharge)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-slate-600">
+                    <span>Payment Method</span>
+                    <span className="font-semibold text-[#132238]">
+                      {confirmedOrder.paymentMethod === "UPI"
+                        ? "UPI (GPay / PhonePe / Paytm)"
+                        : "Cash on Delivery (COD)"}
+                    </span>
+                  </div>
+                </div>
                 <div className="pt-2 border-t border-[#E2E8F0] flex items-center justify-between text-sm font-bold text-[#132238]">
-                  <span>Total Amount</span>
+                  <span>Grand Total</span>
                   <span className="tabular-nums">
                     {formatINR(confirmedOrder.total)}
                   </span>
@@ -347,7 +448,7 @@ export function CheckoutModal({
               {/* Customer Details Summary */}
               <div className="bg-[#F8FAFC] rounded-2xl border border-[#E2E8F0] p-4 space-y-1.5 text-xs sm:text-sm">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 pb-1">
-                  Customer Details
+                  Delivery Details
                 </h3>
                 <p className="text-[#132238]">
                   <span className="font-semibold text-slate-500">Name: </span>
@@ -357,10 +458,12 @@ export function CheckoutModal({
                   <span className="font-semibold text-slate-500">Phone: </span>
                   {confirmedOrder.customer.phone}
                 </p>
-                <p className="text-[#132238] break-all">
-                  <span className="font-semibold text-slate-500">Email: </span>
-                  {confirmedOrder.customer.email?.trim() || "N/A"}
-                </p>
+                {confirmedOrder.customer.email && (
+                  <p className="text-[#132238] break-all">
+                    <span className="font-semibold text-slate-500">Email: </span>
+                    {confirmedOrder.customer.email}
+                  </p>
+                )}
                 <p className="text-[#132238]">
                   <span className="font-semibold text-slate-500">Address: </span>
                   {confirmedOrder.customer.address}
@@ -391,11 +494,7 @@ export function CheckoutModal({
               </div>
             </div>
           ) : (
-            <form
-              onSubmit={(e) => void handleSubmit(e)}
-              className="p-5 space-y-4"
-              noValidate
-            >
+            <div className="p-5 space-y-5">
               {/* Order Summary */}
               <div className="bg-[#F8FAFC] rounded-2xl border border-[#E2E8F0] p-3.5 space-y-3">
                 <div className="flex items-center justify-between">
@@ -409,7 +508,8 @@ export function CheckoutModal({
 
                 <div className="space-y-2.5">
                   {activeItems.map((item) => {
-                    const key = `${item.product.id}__${item.selectedOption || ""}`;
+                    const key = getCartLineKey(item);
+                    const variant = formatCartItemVariant(item);
                     const unit = item.product.effectivePrice;
                     return (
                       <div key={key} className="flex gap-3 items-start">
@@ -427,9 +527,7 @@ export function CheckoutModal({
                           </p>
                           <p className="text-xs text-slate-500 tabular-nums">
                             {item.product.id}
-                            {item.selectedOption
-                              ? ` • Option: ${item.selectedOption}`
-                              : ""}
+                            {variant ? ` • ${variant}` : ""}
                           </p>
                           <div className="flex items-center justify-between gap-2 pt-1.5">
                             <span className="text-xs font-semibold text-slate-600 tabular-nums">
@@ -468,217 +566,209 @@ export function CheckoutModal({
                   })}
                 </div>
 
+                <div className="pt-2.5 border-t border-[#E2E8F0] space-y-1.5 text-xs">
+                  <div className="flex items-center justify-between text-slate-600">
+                    <span>Items Subtotal</span>
+                    <span className="font-semibold text-[#132238] tabular-nums">
+                      {formatINR(totals.subtotal)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-slate-600">
+                    <span>Delivery Charge</span>
+                    <span
+                      data-testid="checkout-delivery-charge"
+                      className={`font-bold tabular-nums ${
+                        delivery.isFreeDelivery
+                          ? "text-[#009B9E]"
+                          : "text-[#132238]"
+                      }`}
+                    >
+                      {delivery.isFreeDelivery
+                        ? "FREE"
+                        : formatINR(delivery.deliveryCharge)}
+                    </span>
+                  </div>
+                  {delivery.amountLeftForFreeDelivery > 0 && (
+                    <p
+                      data-testid="free-delivery-hint"
+                      className="text-[11px] font-semibold text-[#007F82] bg-[#E6F6F6] rounded-lg px-2.5 py-1.5"
+                    >
+                      Add {formatINR(delivery.amountLeftForFreeDelivery)} more for FREE delivery
+                    </p>
+                  )}
+                  <div className="flex items-center gap-1.5 text-[11px] text-slate-500 pt-0.5">
+                    <Truck className="w-3.5 h-3.5 text-[#009B9E] shrink-0" />
+                    <span>Estimated delivery: {settings.delivery_eta_text}</span>
+                  </div>
+                </div>
+
                 <div className="pt-2.5 border-t border-[#E2E8F0] flex items-center justify-between text-sm font-bold text-[#132238]">
-                  <span>Total Payable</span>
+                  <span>Grand Total</span>
                   <span
                     data-testid="checkout-total-amount"
                     className="text-base font-extrabold tabular-nums"
                   >
-                    {formatINR(totals.total)}
+                    {formatINR(delivery.grandTotal)}
                   </span>
                 </div>
               </div>
 
-              {/* Customer Inputs */}
-              <div className="space-y-3">
-                <div>
-                  <label
-                    htmlFor="checkout-name"
-                    className="block text-xs font-semibold text-slate-700 mb-1"
-                  >
-                    Full Name *
-                  </label>
-                  <input
-                    id="checkout-name"
-                    type="text"
-                    required
-                    value={customer.name}
-                    onBlur={() =>
-                      setTouched((prev) => ({ ...prev, name: true }))
-                    }
-                    onChange={(e) => {
-                      setCustomer((prev) => ({ ...prev, name: e.target.value }));
-                      if (formError) setFormError("");
-                    }}
-                    placeholder="Enter your full name"
-                    className={`w-full h-10 px-3 rounded-xl border text-sm focus:outline-none focus:ring-2 focus:ring-[#009B9E] ${
-                      touched.name && nameError
-                        ? "border-[#E11D5A]"
-                        : "border-[#CBD5E1]"
-                    }`}
-                  />
-                  {touched.name && nameError && (
-                    <p className="text-[11px] font-medium text-[#E11D5A] mt-1">
-                      {nameError}
-                    </p>
-                  )}
-                </div>
+              {/* Saved Addresses Selector & Form */}
+              <SavedAddressesManager
+                addresses={savedAddresses}
+                defaultName={initialCustomerDetails.name}
+                defaultPhone={initialCustomerDetails.phone}
+                mode="select"
+                selectedAddressId={selectedAddressId}
+                onSelectAddress={(addr) => {
+                  setSelectedAddressId(addr.id);
+                  if (formError) setFormError("");
+                }}
+                onSaveAddress={onSaveAddress}
+                onDeleteAddress={onDeleteAddress}
+                onSetDefaultAddress={onSetDefaultAddress}
+                onNotify={onNotify}
+              />
 
-                <div>
-                  <label
-                    htmlFor="checkout-phone"
-                    className="block text-xs font-semibold text-slate-700 mb-1"
-                  >
-                    Phone Number *
-                  </label>
-                  <input
-                    id="checkout-phone"
-                    type="tel"
-                    inputMode="tel"
-                    required
-                    value={customer.phone}
-                    onBlur={() =>
-                      setTouched((prev) => ({ ...prev, phone: true }))
-                    }
-                    onChange={(e) => {
-                      setCustomer((prev) => ({ ...prev, phone: e.target.value }));
-                      if (formError) setFormError("");
-                    }}
-                    placeholder="10-digit Indian mobile number"
-                    className={`w-full h-10 px-3 rounded-xl border text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-[#009B9E] ${
-                      touched.phone && phoneError
-                        ? "border-[#E11D5A]"
-                        : "border-[#CBD5E1]"
-                    }`}
-                  />
-                  {touched.phone && phoneError && (
-                    <p className="text-[11px] font-medium text-[#E11D5A] mt-1">
-                      {phoneError}
-                    </p>
-                  )}
-                </div>
-
+              {/* Order Email + Payment Method + Confirm */}
+              <form
+                onSubmit={(e) => void handleSubmit(e)}
+                className="space-y-4"
+                noValidate
+              >
                 <div>
                   <label
                     htmlFor="checkout-email"
                     className="block text-xs font-semibold text-slate-700 mb-1"
                   >
-                    Customer Email{" "}
+                    Email Address{" "}
                     <span className="font-normal text-slate-400">
-                      (optional)
+                      (for order matching)
                     </span>
                   </label>
                   <input
                     id="checkout-email"
                     type="email"
-                    value={customer.email ?? ""}
-                    onChange={(e) =>
-                      setCustomer((prev) => ({
-                        ...prev,
-                        email: e.target.value,
-                      }))
-                    }
+                    value={customerEmail}
+                    onChange={(e) => setCustomerEmail(e.target.value)}
                     placeholder="you@example.com"
                     className="w-full h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm focus:outline-none focus:ring-2 focus:ring-[#009B9E]"
                   />
                 </div>
 
-                <div>
-                  <div className="flex items-center justify-between gap-2 mb-1">
-                    <label
-                      htmlFor="checkout-address"
-                      className="block text-xs font-semibold text-slate-700"
-                    >
-                      Delivery Address *
-                    </label>
+                {/* Payment Method Selector */}
+                <div className="space-y-2">
+                  <span className="block text-xs font-bold uppercase tracking-wider text-slate-500">
+                    Payment Method
+                  </span>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {codEnabled && (
+                      <button
+                        type="button"
+                        data-testid="payment-cod-btn"
+                        aria-pressed={paymentMethod === "COD"}
+                        onClick={() => setPaymentMethod("COD")}
+                        className={`h-11 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 transition cursor-pointer ${
+                          paymentMethod === "COD"
+                            ? "bg-[#132238] border-[#132238] text-white"
+                            : "bg-white border-[#CBD5E1] text-[#132238] hover:border-[#009B9E]"
+                        }`}
+                      >
+                        <span>Cash on Delivery (COD)</span>
+                      </button>
+                    )}
+
+                    {upiEnabled && (
+                      <button
+                        type="button"
+                        data-testid="payment-upi-btn"
+                        aria-pressed={paymentMethod === "UPI"}
+                        onClick={() => setPaymentMethod("UPI")}
+                        className={`h-11 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 transition cursor-pointer ${
+                          paymentMethod === "UPI"
+                            ? "bg-[#009B9E] border-[#009B9E] text-white"
+                            : "bg-white border-[#CBD5E1] text-[#132238] hover:border-[#009B9E]"
+                        }`}
+                      >
+                        <span>UPI (GPay / PhonePe)</span>
+                      </button>
+                    )}
                   </div>
 
-                  {uniqueSavedAddresses.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5 mb-2">
-                      {uniqueSavedAddresses.map((saved, idx) => {
-                        const isSelected =
-                          customer.address.trim() === saved;
-                        return (
-                          <button
-                            key={`${idx}-${saved.slice(0, 20)}`}
-                            type="button"
-                            onClick={() => {
-                              setCustomer((prev) => ({
-                                ...prev,
-                                address: saved,
-                              }));
-                              setTouched((prev) => ({
-                                ...prev,
-                                address: true,
-                              }));
-                              if (formError) setFormError("");
-                            }}
-                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition cursor-pointer max-w-full ${
-                              isSelected
-                                ? "bg-[#E6F6F6] border-[#009B9E] text-[#007F82]"
-                                : "bg-white border-[#CBD5E1] text-slate-600 hover:border-[#009B9E]"
-                            }`}
-                          >
-                            <MapPin className="w-3 h-3 shrink-0" />
-                            <span className="truncate">
-                              {uniqueSavedAddresses.length === 1
-                                ? "Use saved address"
-                                : `Saved address ${idx + 1}`}
-                            </span>
-                          </button>
-                        );
-                      })}
+                  {paymentMethod === "UPI" && upiEnabled && (
+                    <div
+                      data-testid="upi-details-box"
+                      className="rounded-xl bg-[#F2FAFA] border border-[#009B9E]/30 p-3 space-y-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-[11px] font-semibold text-[#007F82]">
+                            Store UPI ID
+                          </p>
+                          <p className="text-xs font-bold text-[#132238] truncate">
+                            {upiId}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyUpi()}
+                          className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg bg-white border border-[#009B9E]/40 text-[11px] font-bold text-[#007F82] hover:bg-[#E6F6F6] cursor-pointer shrink-0"
+                        >
+                          {copiedUpi ? (
+                            <Check className="w-3 h-3" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                          <span>{copiedUpi ? "Copied" : "Copy"}</span>
+                        </button>
+                      </div>
+
+                      <a
+                        href={upiUrl}
+                        className="w-full h-9 rounded-lg bg-[#009B9E] hover:bg-[#007F82] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>
+                          Pay {formatINR(delivery.grandTotal)} via UPI App
+                        </span>
+                      </a>
+
+                      <p className="text-[11px] text-slate-600 leading-snug">
+                        After paying, place your order below and share the payment screenshot on WhatsApp for quick verification.
+                      </p>
                     </div>
                   )}
-
-                  <textarea
-                    id="checkout-address"
-                    rows={3}
-                    required
-                    value={customer.address}
-                    onBlur={() =>
-                      setTouched((prev) => ({ ...prev, address: true }))
-                    }
-                    onChange={(e) => {
-                      setCustomer((prev) => ({
-                        ...prev,
-                        address: e.target.value,
-                      }));
-                      if (formError) setFormError("");
-                    }}
-                    placeholder="Full address including landmark and pincode"
-                    className={`w-full px-3 py-2 rounded-xl border text-sm focus:outline-none focus:ring-2 focus:ring-[#009B9E] resize-none ${
-                      touched.address && addressError
-                        ? "border-[#E11D5A]"
-                        : "border-[#CBD5E1]"
-                    }`}
-                  />
-                  {touched.address && addressError && (
-                    <p className="text-[11px] font-medium text-[#E11D5A] mt-1">
-                      {addressError}
-                    </p>
-                  )}
                 </div>
-              </div>
 
-              {formError && (
-                <p
-                  role="alert"
-                  data-testid="checkout-error"
-                  className="text-xs font-semibold text-[#E11D5A] bg-rose-50 border border-rose-200 rounded-lg px-3 py-2"
-                >
-                  {formError}
-                </p>
-              )}
-
-              <button
-                type="submit"
-                data-testid="confirm-order-btn"
-                disabled={!isFormValid || submitting}
-                className="w-full h-12 rounded-xl bg-[#132238] hover:bg-[#1C3150] disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition cursor-pointer"
-              >
-                {submitting ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <WhatsAppIcon className="w-4 h-4" />
+                {formError && (
+                  <p
+                    role="alert"
+                    data-testid="checkout-error"
+                    className="text-xs font-semibold text-[#E11D5A] bg-rose-50 border border-rose-200 rounded-lg px-3 py-2"
+                  >
+                    {formError}
+                  </p>
                 )}
-                <span>
-                  {submitting
-                    ? "Placing order..."
-                    : "Confirm Order & Send on WhatsApp"}
-                </span>
-              </button>
-            </form>
+
+                <button
+                  type="submit"
+                  data-testid="confirm-order-btn"
+                  disabled={!selectedAddress || submitting}
+                  className="w-full h-12 rounded-xl bg-[#132238] hover:bg-[#1C3150] disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition cursor-pointer"
+                >
+                  {submitting ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <WhatsAppIcon className="w-4 h-4" />
+                  )}
+                  <span>
+                    {submitting
+                      ? "Placing order..."
+                      : `Confirm Order (${formatINR(delivery.grandTotal)})`}
+                  </span>
+                </button>
+              </form>
+            </div>
           )}
         </div>
       </div>

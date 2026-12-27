@@ -28,3 +28,25 @@ export const CATEGORIES = [
 ] as const;
 
 export type StoreCategory = (typeof CATEGORIES)[number];
+
+const DEFAULT_ADMIN_EMAILS = ["bakirmannarkkad170@gmail.com"];
+
+export function getAdminEmails(): string[] {
+  const envRaw =
+    typeof import.meta !== "undefined" && import.meta.env
+      ? String(import.meta.env.VITE_ADMIN_EMAILS ?? "")
+      : "";
+  const parsed = envRaw
+    .split(",")
+    .map((email) => email.trim().toLowerCase())
+    .filter(Boolean);
+  if (parsed.length > 0) return Array.from(new Set(parsed));
+  return DEFAULT_ADMIN_EMAILS;
+}
+
+export function isAuthorizedAdminEmail(email?: string | null): boolean {
+  const cleaned = (email ?? "").trim().toLowerCase();
+  if (!cleaned) return false;
+  return getAdminEmails().includes(cleaned);
+}
+

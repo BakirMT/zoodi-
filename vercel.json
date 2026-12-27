@@ -21,7 +21,7 @@
   ],
   "rewrites": [
     {
-      "source": "/((?!manifest\\.json|sw\\.js|icons/|assets/|logo\\.|favicon\\.|apple-touch-icon\\.png).*)",
+      "source": "/((?!manifest\\.json|sw\\.js|OneSignalSDKWorker\\.js|icons/|assets/|logo\\.|favicon\\.|apple-touch-icon\\.png).*)",
       "destination": "/index.html"
     }
   ]

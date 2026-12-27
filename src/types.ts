@@ -12,6 +12,13 @@ export interface Product {
   name: string;
   rawName: string;
   category: string;
+  fashionSection: string;
+  subCategory: string;
+  sleeveType: string;
+  fitType: string;
+  concentration: string;
+  gender: string;
+  fragranceNotes: string;
   brand: string;
   origin: string;
   collection: string;
@@ -29,6 +36,9 @@ export interface Product {
   images: string[];
   rawImageField: string;
   sizes: string[];
+  colors: string[];
+  colorImages: Record<string, string>;
+  outOfStockColors: string[];
   specs: ProductSpec[];
   raw: RawSheetRecord;
 }
@@ -37,6 +47,8 @@ export interface CartItem {
   product: Product;
   quantity: number;
   selectedOption?: string;
+  selectedSize?: string;
+  selectedColor?: string;
 }
 
 export type AppView = "home" | "categories" | "cart" | "profile" | "admin";
@@ -59,6 +71,23 @@ export interface StorefrontSettings {
   cat_img_accessories: string;
   cat_img_electronics: string;
   cat_img_home_living: string;
+  three_level_categories: string;
+  fashion_sections: string;
+  subcategories_men: string;
+  subcategories_women: string;
+  subcategories_kids: string;
+  subcategories_fashion: string;
+  delivery_charge_inr: string;
+  free_delivery_above_inr: string;
+  delivery_eta_text: string;
+  cod_enabled: "true" | "false";
+  upi_enabled: "true" | "false";
+  upi_id: string;
+  support_whatsapp: string;
+  support_email: string;
+  return_policy_days: string;
+  store_location: string;
+  color_palette: string;
 }
 
 export interface ApiSettingsResponse {
@@ -71,16 +100,35 @@ export interface ApiSettingsResponse {
 export type OrderStatus =
   | "Pending"
   | "Confirmed"
+  | "Packed"
   | "Shipped"
+  | "Out for Delivery"
   | "Delivered"
-  | "Cancelled";
+  | "Cancelled"
+  | "Returned";
+
+export type PaymentMethod = "COD" | "UPI";
+
+export type PaymentStatus = "Pending" | "Paid" | "Failed" | "Refunded";
 
 export interface OrderRecord {
   orderId: string;
   date: string;
   customerName: string;
+  customerEmail: string;
   phone: string;
   address: string;
+  pinCode: string;
+  cityDistrict: string;
+  state: string;
+  landmark: string;
+  addressType: string;
+  alternatePhone: string;
+  deliveryNote: string;
+  deliveryCharge: number;
+  paymentMethod: string;
+  paymentStatus: PaymentStatus;
+  trackingId: string;
   itemsSummary: string;
   total: number;
   status: OrderStatus;
@@ -108,11 +156,37 @@ export interface ApiOrderCreateResponse {
   message?: string;
 }
 
+export type AddressType = "Home" | "Work" | "Other";
+
+export interface SavedAddress {
+  id: string;
+  fullName: string;
+  mobile: string;
+  pinCode: string;
+  houseBuilding: string;
+  streetArea: string;
+  cityDistrict: string;
+  state: string;
+  landmark?: string;
+  alternatePhone?: string;
+  addressType: AddressType;
+  deliveryNote?: string;
+  isDefault?: boolean;
+  updatedAt?: string;
+}
+
 export interface CustomerDetails {
   name: string;
   phone: string;
   address: string;
   email?: string;
+  pinCode?: string;
+  cityDistrict?: string;
+  state?: string;
+  landmark?: string;
+  addressType?: AddressType;
+  alternatePhone?: string;
+  deliveryNote?: string;
 }
 
 export interface ToastMessage {

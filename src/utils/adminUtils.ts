@@ -1,6 +1,7 @@
 import type {
   OrderRecord,
   OrderStatus,
+  PaymentStatus,
   Product,
   RawSheetRecord,
 } from "../types";
@@ -8,9 +9,19 @@ import type {
 export const ORDER_STATUSES: OrderStatus[] = [
   "Pending",
   "Confirmed",
+  "Packed",
   "Shipped",
+  "Out for Delivery",
   "Delivered",
   "Cancelled",
+  "Returned",
+];
+
+export const PAYMENT_STATUSES: PaymentStatus[] = [
+  "Pending",
+  "Paid",
+  "Failed",
+  "Refunded",
 ];
 
 export const PRODUCT_STATUS_OPTIONS = [
@@ -34,8 +45,17 @@ export const BASIC_INFO_KEYS = [
 const SYSTEM_EXCLUDED_KEYS = new Set([
   "product id",
   "category",
+  "fashion section",
+  "fashionsection",
+  "sub-category",
+  "subcategory",
   "image url(s)",
   "image urls",
+  "color",
+  "colors",
+  "color count",
+  "color images",
+  "out of stock colors",
   "publish",
   "tags",
   "tag",
@@ -62,6 +82,12 @@ function normalizeStatus(raw: string): OrderStatus {
   return match ?? "Pending";
 }
 
+function normalizePaymentStatus(raw: string): PaymentStatus {
+  const lower = raw.trim().toLowerCase();
+  const match = PAYMENT_STATUSES.find((s) => s.toLowerCase() === lower);
+  return match ?? "Pending";
+}
+
 function formatItemsField(rawItems: unknown): string {
   if (Array.isArray(rawItems)) {
     return rawItems
@@ -71,7 +97,12 @@ function formatItemsField(rawItems: unknown): string {
           const obj = item as Record<string, unknown>;
           const name = cleanStr(obj.name || obj.productName || obj.id);
           const qty = obj.quantity ?? obj.qty ?? 1;
-          const option = cleanStr(obj.option || obj.selectedOption || obj.size);
+          const color = cleanStr(obj.color || obj.selectedColor);
+          const size = cleanStr(obj.size || obj.selectedSize);
+          const option =
+            cleanStr(obj.variant) ||
+            [color, size].filter(Boolean).join(" / ") ||
+            cleanStr(obj.option || obj.selectedOption);
           return `${name}${option ? ` (${option})` : ""} × ${qty}`;
         }
         return String(item);
@@ -90,37 +121,92 @@ function formatItemsField(rawItems: unknown): string {
   return str || "—";
 }
 
+function getRawVal(raw: RawSheetRecord, ...keys: string[]): unknown {
+  for (const key of keys) {
+    if (raw[key] !== undefined && raw[key] !== null) return raw[key];
+  }
+  const lowered = new Set(keys.map((k) => k.trim().toLowerCase()));
+  for (const [k, v] of Object.entries(raw)) {
+    if (lowered.has(k.trim().toLowerCase()) && v !== undefined && v !== null) {
+      return v;
+    }
+  }
+  return "";
+}
+
 export function normalizeOrderRecord(raw: RawSheetRecord): OrderRecord {
   const orderId =
-    cleanStr(raw["Order ID"] ?? raw["orderId"] ?? raw["ID"] ?? raw["id"]) ||
-    "ZD-ORD";
+    cleanStr(getRawVal(raw, "Order ID", "orderId", "ID", "id")) || "ZD-ORD";
   const date =
     cleanStr(
-      raw["Date"] ??
-        raw["Timestamp"] ??
-        raw["Created At"] ??
-        raw["date"] ??
-        raw["timestamp"]
+      getRawVal(raw, "Date", "Timestamp", "Created At", "date", "timestamp")
     ) || "—";
   const customerName =
-    cleanStr(raw["Customer Name"] ?? raw["customerName"] ?? raw["Name"] ?? raw["name"]) ||
+    cleanStr(getRawVal(raw, "Customer Name", "customerName", "Name", "name")) ||
     "Guest Customer";
-  const phone = cleanStr(raw["Phone"] ?? raw["phone"] ?? raw["Mobile"] ?? raw["mobile"]);
-  const address = cleanStr(raw["Address"] ?? raw["address"] ?? raw["Delivery Address"]);
+  const customerEmail = cleanStr(
+    getRawVal(raw, "Customer Email", "customerEmail", "Email", "email")
+  );
+  const phone = cleanStr(
+    getRawVal(raw, "Phone", "phone", "Mobile", "mobile")
+  );
+  const address = cleanStr(
+    getRawVal(raw, "Address", "address", "Delivery Address")
+  );
+  const pinCode = cleanStr(
+    getRawVal(raw, "PIN Code", "Pin Code", "pinCode", "Pincode")
+  );
+  const cityDistrict = cleanStr(
+    getRawVal(raw, "City / District", "City/District", "City", "cityDistrict")
+  );
+  const state = cleanStr(getRawVal(raw, "State", "state"));
+  const landmark = cleanStr(getRawVal(raw, "Landmark", "landmark"));
+  const addressType = cleanStr(
+    getRawVal(raw, "Address Type", "addressType")
+  );
+  const alternatePhone = cleanStr(
+    getRawVal(raw, "Alternate Phone", "Alt Phone", "alternatePhone")
+  );
+  const deliveryNote = cleanStr(
+    getRawVal(raw, "Delivery Note", "deliveryNote", "Note")
+  );
+  const deliveryCharge = parseAmount(
+    getRawVal(raw, "Delivery Charge (INR)", "Delivery Charge", "deliveryCharge")
+  );
+  const paymentMethod =
+    cleanStr(getRawVal(raw, "Payment Method", "paymentMethod")) || "COD";
+  const paymentStatus = normalizePaymentStatus(
+    cleanStr(getRawVal(raw, "Payment Status", "paymentStatus"))
+  );
+  const trackingId = cleanStr(
+    getRawVal(raw, "Tracking ID / Courier", "Tracking ID", "trackingId", "Courier")
+  );
   const itemsSummary = formatItemsField(
-    raw["Items"] ?? raw["items"] ?? raw["Order Items"] ?? raw["Products"]
+    getRawVal(raw, "Items", "items", "Order Items", "Products")
   );
   const total = parseAmount(
-    raw["Total (INR)"] ?? raw["Total Amount"] ?? raw["Total"] ?? raw["total"]
+    getRawVal(raw, "Total (INR)", "Grand Total", "Total Amount", "Total", "total")
   );
-  const status = normalizeStatus(cleanStr(raw["Status"] ?? raw["status"]));
+  const status = normalizeStatus(cleanStr(getRawVal(raw, "Status", "status")));
 
   return {
     orderId,
     date,
     customerName,
+    customerEmail,
     phone,
     address,
+    pinCode,
+    cityDistrict,
+    state,
+    landmark,
+    addressType,
+    alternatePhone,
+    deliveryNote,
+    deliveryCharge,
+    paymentMethod,
+    paymentStatus,
+    trackingId,
     itemsSummary,
     total,
     status,

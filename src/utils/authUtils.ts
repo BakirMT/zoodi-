@@ -69,15 +69,24 @@ export function mapFirebaseAuthError(error: unknown): string {
 export function filterCustomerOrders(
   orders: OrderRecord[],
   phone: string,
-  localOrderIds: string[]
+  localOrderIds: string[],
+  email?: string | null
 ): OrderRecord[] {
   const phoneDigits = phone.replace(/\D/g, "").slice(-10);
   const idSet = new Set(localOrderIds.map((id) => id.trim().toLowerCase()));
+  const cleanEmail = (email ?? "").trim().toLowerCase();
 
   return orders.filter((order) => {
     if (idSet.has(order.orderId.trim().toLowerCase())) return true;
     const orderDigits = order.phone.replace(/\D/g, "").slice(-10);
     if (phoneDigits.length === 10 && orderDigits === phoneDigits) return true;
+    if (
+      cleanEmail &&
+      order.customerEmail &&
+      order.customerEmail.trim().toLowerCase() === cleanEmail
+    ) {
+      return true;
+    }
     return false;
   });
 }

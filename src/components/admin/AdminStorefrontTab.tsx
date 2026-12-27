@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
   CloudUpload,
   Footprints,
@@ -8,10 +9,13 @@ import {
   Home,
   LayoutGrid,
   Loader2,
+  Pencil,
+  Plus,
   RotateCcw,
   Save,
   Shirt,
   Sparkles,
+  Trash2,
   Watch,
   X,
 } from "lucide-react";
@@ -19,10 +23,16 @@ import { CATEGORIES } from "../../config";
 import { uploadImageToCloudinary } from "../../services/api";
 import type { StorefrontSettings } from "../../types";
 import {
+  addSubCategory,
   CATEGORY_IMAGE_KEY_MAP,
+  formatSubCategoriesCsv,
   HERO_TARGET_OPTIONS,
   isSafeHttpOrRelativeUrl,
   isSettingTrue,
+  mergeSubCategoriesUnion,
+  parseSubCategories,
+  removeSubCategory,
+  renameSubCategory,
 } from "../../utils/settingsUtils";
 import { HeroBanner } from "../HeroBanner";
 
@@ -60,6 +70,7 @@ export function AdminStorefrontTab({
   const [catUploadingKey, setCatUploadingKey] = useState<string | null>(null);
   const [savingBanner, setSavingBanner] = useState(false);
   const [savingCategories, setSavingCategories] = useState(false);
+  const [savingHierarchy, setSavingHierarchy] = useState(false);
   const [bannerStatus, setBannerStatus] = useState<SaveIndicator>({
     state: "idle",
     message: "",
@@ -68,6 +79,45 @@ export function AdminStorefrontTab({
     state: "idle",
     message: "",
   });
+  const [hierarchyStatus, setHierarchyStatus] = useState<SaveIndicator>({
+    state: "idle",
+    message: "",
+  });
+  const [savingStoreSettings, setSavingStoreSettings] = useState(false);
+  const [storeSettingsStatus, setStoreSettingsStatus] = useState<SaveIndicator>({
+    state: "idle",
+    message: "",
+  });
+
+  // Category Hierarchy drafts
+  const [threeLevelDraft, setThreeLevelDraft] = useState<string[]>(() =>
+    parseSubCategories(settings.three_level_categories)
+  );
+  const [sectionsDraft, setSectionsDraft] = useState<string[]>(() =>
+    parseSubCategories(settings.fashion_sections)
+  );
+  const [newSectionName, setNewSectionName] = useState("");
+  const [sectionError, setSectionError] = useState("");
+  const [editingSectionIdx, setEditingSectionIdx] = useState<number | null>(
+    null
+  );
+  const [editingSectionValue, setEditingSectionValue] = useState("");
+
+  type SubCatTab = "men" | "women" | "kids";
+  const [activeSubCatTab, setActiveSubCatTab] = useState<SubCatTab>("men");
+  const [menSubCats, setMenSubCats] = useState<string[]>(() =>
+    parseSubCategories(settings.subcategories_men)
+  );
+  const [womenSubCats, setWomenSubCats] = useState<string[]>(() =>
+    parseSubCategories(settings.subcategories_women)
+  );
+  const [kidsSubCats, setKidsSubCats] = useState<string[]>(() =>
+    parseSubCategories(settings.subcategories_kids)
+  );
+  const [newSubCatName, setNewSubCatName] = useState("");
+  const [subCatError, setSubCatError] = useState("");
+  const [editingSubCatIdx, setEditingSubCatIdx] = useState<number | null>(null);
+  const [editingSubCatValue, setEditingSubCatValue] = useState("");
 
   const heroFileRef = useRef<HTMLInputElement | null>(null);
   const catFileRefs = useRef<Record<string, HTMLInputElement | null>>({});
@@ -75,6 +125,11 @@ export function AdminStorefrontTab({
   // Sync draft when fresh settings finish loading from Sheet
   useEffect(() => {
     setDraft(settings);
+    setThreeLevelDraft(parseSubCategories(settings.three_level_categories));
+    setSectionsDraft(parseSubCategories(settings.fashion_sections));
+    setMenSubCats(parseSubCategories(settings.subcategories_men));
+    setWomenSubCats(parseSubCategories(settings.subcategories_women));
+    setKidsSubCats(parseSubCategories(settings.subcategories_kids));
   }, [settings]);
 
   const updateField = <K extends keyof StorefrontSettings>(
@@ -196,8 +251,201 @@ export function AdminStorefrontTab({
     }
   };
 
+  const mainCategories = CATEGORIES.filter((c) => c !== "All");
+
+  const activeSubCatDraft =
+    activeSubCatTab === "men"
+      ? menSubCats
+      : activeSubCatTab === "women"
+        ? womenSubCats
+        : kidsSubCats;
+
+  const setActiveSubCatDraft = (updater: string[]) => {
+    if (activeSubCatTab === "men") setMenSubCats(updater);
+    else if (activeSubCatTab === "women") setWomenSubCats(updater);
+    else setKidsSubCats(updater);
+  };
+
+  const handleToggleThreeLevelCategory = (category: string) => {
+    const key = category.trim().toLowerCase();
+    setThreeLevelDraft((prev) => {
+      const exists = prev.some((c) => c.trim().toLowerCase() === key);
+      if (exists) {
+        return prev.filter((c) => c.trim().toLowerCase() !== key);
+      }
+      return [...prev, category];
+    });
+    setHierarchyStatus({ state: "idle", message: "" });
+  };
+
+  const handleAddSection = () => {
+    const result = addSubCategory(sectionsDraft, newSectionName);
+    if (result.error) {
+      setSectionError(result.error.replace(/sub-category/i, "section"));
+      return;
+    }
+    setSectionsDraft(result.next);
+    setNewSectionName("");
+    setSectionError("");
+    setHierarchyStatus({ state: "idle", message: "" });
+  };
+
+  const handleConfirmRenameSection = (index: number) => {
+    const result = renameSubCategory(
+      sectionsDraft,
+      index,
+      editingSectionValue
+    );
+    if (result.error) {
+      setSectionError(result.error.replace(/sub-category/i, "section"));
+      return;
+    }
+    setSectionsDraft(result.next);
+    setEditingSectionIdx(null);
+    setEditingSectionValue("");
+    setSectionError("");
+    setHierarchyStatus({ state: "idle", message: "" });
+  };
+
+  const handleDeleteSection = (index: number) => {
+    setSectionsDraft((prev) => removeSubCategory(prev, index));
+    if (editingSectionIdx === index) {
+      setEditingSectionIdx(null);
+      setEditingSectionValue("");
+    }
+    setSectionError("");
+    setHierarchyStatus({ state: "idle", message: "" });
+  };
+
+  const handleSwitchSubCatTab = (tab: SubCatTab) => {
+    setActiveSubCatTab(tab);
+    setEditingSubCatIdx(null);
+    setEditingSubCatValue("");
+    setNewSubCatName("");
+    setSubCatError("");
+  };
+
+  const handleAddSubCat = () => {
+    const result = addSubCategory(activeSubCatDraft, newSubCatName);
+    if (result.error) {
+      setSubCatError(result.error);
+      return;
+    }
+    setActiveSubCatDraft(result.next);
+    setNewSubCatName("");
+    setSubCatError("");
+    setHierarchyStatus({ state: "idle", message: "" });
+  };
+
+  const handleStartRenameSubCat = (index: number, currentName: string) => {
+    setEditingSubCatIdx(index);
+    setEditingSubCatValue(currentName);
+    setSubCatError("");
+  };
+
+  const handleConfirmRenameSubCat = (index: number) => {
+    const result = renameSubCategory(
+      activeSubCatDraft,
+      index,
+      editingSubCatValue
+    );
+    if (result.error) {
+      setSubCatError(result.error);
+      return;
+    }
+    setActiveSubCatDraft(result.next);
+    setEditingSubCatIdx(null);
+    setEditingSubCatValue("");
+    setSubCatError("");
+    setHierarchyStatus({ state: "idle", message: "" });
+  };
+
+  const handleDeleteSubCat = (index: number) => {
+    setActiveSubCatDraft(removeSubCategory(activeSubCatDraft, index));
+    if (editingSubCatIdx === index) {
+      setEditingSubCatIdx(null);
+      setEditingSubCatValue("");
+    }
+    setSubCatError("");
+    setHierarchyStatus({ state: "idle", message: "" });
+  };
+
+  const handleSaveCategorySettings = async () => {
+    setSavingHierarchy(true);
+    setHierarchyStatus({ state: "idle", message: "" });
+    try {
+      const existingFallback = parseSubCategories(
+        settings.subcategories_fashion
+      );
+      const unionFashion = mergeSubCategoriesUnion(
+        menSubCats,
+        womenSubCats,
+        kidsSubCats,
+        existingFallback
+      );
+      await onSaveSettings({
+        three_level_categories: formatSubCategoriesCsv(threeLevelDraft),
+        fashion_sections: formatSubCategoriesCsv(sectionsDraft),
+        subcategories_men: formatSubCategoriesCsv(menSubCats),
+        subcategories_women: formatSubCategoriesCsv(womenSubCats),
+        subcategories_kids: formatSubCategoriesCsv(kidsSubCats),
+        subcategories_fashion: formatSubCategoriesCsv(unionFashion),
+      });
+      setHierarchyStatus({
+        state: "saved",
+        message: "Saved to Google Sheets",
+      });
+      onNotify("success", "Category hierarchy settings saved");
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : "Failed to save category settings.";
+      setHierarchyStatus({ state: "error", message: msg });
+      onNotify("error", msg);
+    } finally {
+      setSavingHierarchy(false);
+    }
+  };
+
+  const handleSaveStoreSettings = async () => {
+    setSavingStoreSettings(true);
+    setStoreSettingsStatus({ state: "idle", message: "" });
+    try {
+      await onSaveSettings({
+        delivery_charge_inr: draft.delivery_charge_inr.trim(),
+        free_delivery_above_inr: draft.free_delivery_above_inr.trim(),
+        delivery_eta_text: draft.delivery_eta_text.trim(),
+        cod_enabled: draft.cod_enabled,
+        upi_enabled: draft.upi_enabled,
+        upi_id: draft.upi_id.trim(),
+        support_whatsapp: draft.support_whatsapp.replace(/\D/g, "").trim(),
+        support_email: draft.support_email.trim(),
+        return_policy_days: draft.return_policy_days.trim(),
+        store_location: draft.store_location.trim(),
+        color_palette: draft.color_palette.trim(),
+      });
+      setStoreSettingsStatus({
+        state: "saved",
+        message: "Saved to Google Sheets",
+      });
+      onNotify("success", "Store delivery, payment & policy settings saved");
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : "Failed to save store settings.";
+      setStoreSettingsStatus({ state: "error", message: msg });
+      onNotify("error", msg);
+    } finally {
+      setSavingStoreSettings(false);
+    }
+  };
+
   const showText = isSettingTrue(draft.hero_show_text);
   const showButton = isSettingTrue(draft.hero_show_button);
+  const codEnabled = isSettingTrue(draft.cod_enabled);
+  const upiEnabled = isSettingTrue(draft.upi_enabled);
 
   return (
     <div className="space-y-6">
@@ -623,6 +871,707 @@ export function AdminStorefrontTab({
           )}
           <span>
             {savingCategories ? "Saving Images..." : "Save Category Images"}
+          </span>
+        </button>
+      </div>
+
+      {/* SECTION 3: Category Hierarchy Manager */}
+      <div
+        data-testid="admin-category-hierarchy"
+        className="bg-white rounded-2xl border border-[#E2E8F0] p-4 sm:p-6 space-y-6"
+      >
+        <div className="flex items-start justify-between flex-wrap gap-2">
+          <div>
+            <h2 className="text-base sm:text-lg font-bold text-[#132238]">
+              Category Hierarchy
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Choose which categories use 3-level drill-down navigation and manage sections and item styles synced with Google Sheets.
+            </p>
+          </div>
+          {hierarchyStatus.state === "saved" && (
+            <span
+              data-testid="hierarchy-save-status"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#E6F6F6] text-[#007F82] text-xs font-semibold"
+            >
+              <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{hierarchyStatus.message}</span>
+            </span>
+          )}
+          {hierarchyStatus.state === "error" && (
+            <span
+              data-testid="hierarchy-save-status"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-50 text-[#E11D5A] text-xs font-semibold"
+            >
+              <AlertCircle className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{hierarchyStatus.message}</span>
+            </span>
+          )}
+        </div>
+
+        {/* 3A: 3-Level Categories Toggle List */}
+        <div className="space-y-2.5">
+          <div>
+            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+              3-Level Categories
+            </h3>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              Checked categories use Section &rarr; Sub-Category drill-down. Unchecked categories (like Perfume) stay flat.
+            </p>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+            {mainCategories.map((category) => {
+              const checked = threeLevelDraft.some(
+                (c) => c.trim().toLowerCase() === category.toLowerCase()
+              );
+              return (
+                <label
+                  key={category}
+                  data-testid={`toggle-3level-${category.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`}
+                  className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl border text-xs font-bold cursor-pointer transition ${
+                    checked
+                      ? "bg-[#E6F6F6] border-[#009B9E] text-[#007F82]"
+                      : "bg-[#F8FAFC] border-[#E2E8F0] text-slate-600 hover:border-[#CBD5E1]"
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() => handleToggleThreeLevelCategory(category)}
+                    className="w-4 h-4 accent-[#009B9E] rounded cursor-pointer"
+                  />
+                  <span>{category}</span>
+                </label>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* 3B: Level 2 Fashion Sections Editor */}
+        <div className="space-y-3 pt-4 border-t border-[#E2E8F0]">
+          <div>
+            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+              Level 2: Fashion Sections
+            </h3>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              Controls the section pills shown inside Fashion (e.g., Men, Women, Kids, Unisex).
+            </p>
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleAddSection();
+            }}
+            className="flex gap-2"
+          >
+            <input
+              type="text"
+              aria-label="New Fashion section"
+              data-testid="new-section-input"
+              value={newSectionName}
+              onChange={(e) => {
+                setNewSectionName(e.target.value);
+                if (sectionError) setSectionError("");
+              }}
+              placeholder="e.g., Men, Women, Kids, Unisex"
+              className="flex-1 min-w-0 h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm text-[#132238] focus:outline-none focus:ring-2 focus:ring-[#009B9E]"
+            />
+            <button
+              type="submit"
+              data-testid="add-section-button"
+              className="inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-xl bg-[#009B9E] hover:bg-[#007F82] text-white text-xs sm:text-sm font-semibold shrink-0 cursor-pointer transition"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Add</span>
+            </button>
+          </form>
+
+          {sectionError && (
+            <p
+              role="alert"
+              data-testid="section-error"
+              className="text-xs font-semibold text-[#E11D5A] bg-rose-50 border border-rose-200 rounded-xl px-3 py-2"
+            >
+              {sectionError}
+            </p>
+          )}
+
+          <div className="flex flex-wrap gap-2">
+            {sectionsDraft.map((item, idx) => {
+              if (editingSectionIdx === idx) {
+                return (
+                  <div
+                    key={`sec-edit-${idx}`}
+                    className="inline-flex items-center gap-1 p-1 rounded-xl border border-[#009B9E] bg-[#F2FAFA]"
+                  >
+                    <input
+                      type="text"
+                      aria-label={`Rename section ${item}`}
+                      autoFocus
+                      value={editingSectionValue}
+                      onChange={(e) => {
+                        setEditingSectionValue(e.target.value);
+                        if (sectionError) setSectionError("");
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          handleConfirmRenameSection(idx);
+                        } else if (e.key === "Escape") {
+                          setEditingSectionIdx(null);
+                          setSectionError("");
+                        }
+                      }}
+                      className="w-28 sm:w-36 h-7 px-2 rounded-lg border border-[#CBD5E1] bg-white text-xs font-semibold text-[#132238] focus:outline-none focus:ring-2 focus:ring-[#009B9E]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleConfirmRenameSection(idx)}
+                      aria-label="Confirm section rename"
+                      className="w-7 h-7 rounded-lg bg-[#009B9E] text-white flex items-center justify-center hover:bg-[#007F82] cursor-pointer"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingSectionIdx(null);
+                        setSectionError("");
+                      }}
+                      aria-label="Cancel section rename"
+                      className="w-7 h-7 rounded-lg bg-white border border-[#E2E8F0] text-slate-500 flex items-center justify-center hover:bg-slate-100 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                );
+              }
+
+              return (
+                <div
+                  key={`sec-${item}-${idx}`}
+                  data-testid={`admin-section-chip-${item.toLowerCase().replace(/\s+/g, "-")}`}
+                  className="inline-flex items-center gap-1.5 h-9 pl-3 pr-1.5 rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] text-xs font-semibold text-[#132238]"
+                >
+                  <span>{item}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingSectionIdx(idx);
+                      setEditingSectionValue(item);
+                      setSectionError("");
+                    }}
+                    aria-label={`Rename section ${item}`}
+                    className="w-6 h-6 rounded-lg text-slate-500 hover:bg-white hover:text-[#009B9E] flex items-center justify-center transition cursor-pointer"
+                  >
+                    <Pencil className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteSection(idx)}
+                    aria-label={`Delete section ${item}`}
+                    className="w-6 h-6 rounded-lg text-slate-500 hover:bg-rose-50 hover:text-[#E11D5A] flex items-center justify-center transition cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* 3C: Tabbed Level 3 Sub-Category Editor (Men / Women / Kids) */}
+        <div className="space-y-3 pt-4 border-t border-[#E2E8F0]">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <div>
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                Level 3: Sub-Categories by Section
+              </h3>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Unisex automatically combines Men, Women, and legacy fashion items when saved.
+              </p>
+            </div>
+          </div>
+
+          <div
+            role="tablist"
+            aria-label="Select section for sub-categories"
+            className="flex items-center gap-2"
+          >
+            {(
+              [
+                { id: "men", label: "Men", count: menSubCats.length },
+                { id: "women", label: "Women", count: womenSubCats.length },
+                { id: "kids", label: "Kids", count: kidsSubCats.length },
+              ] as const
+            ).map((tab) => {
+              const active = activeSubCatTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  data-testid={`hierarchy-tab-${tab.id}`}
+                  onClick={() => handleSwitchSubCatTab(tab.id)}
+                  className={`inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl border text-xs font-bold transition cursor-pointer ${
+                    active
+                      ? "bg-[#132238] border-[#132238] text-white"
+                      : "bg-[#F8FAFC] border-[#E2E8F0] text-slate-600 hover:border-[#009B9E]"
+                  }`}
+                >
+                  <span>{tab.label}</span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold tabular-nums leading-none ${
+                      active
+                        ? "bg-white/20 text-white"
+                        : "bg-white text-slate-500"
+                    }`}
+                  >
+                    {tab.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Add new sub-category for active tab */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleAddSubCat();
+            }}
+            className="flex gap-2"
+          >
+            <input
+              type="text"
+              aria-label={`New ${activeSubCatTab} sub-category`}
+              data-testid="new-subcategory-input"
+              value={newSubCatName}
+              onChange={(e) => {
+                setNewSubCatName(e.target.value);
+                if (subCatError) setSubCatError("");
+              }}
+              placeholder={
+                activeSubCatTab === "men"
+                  ? "e.g., Shirt, T-Shirt, Track Pant, Kurta"
+                  : activeSubCatTab === "women"
+                    ? "e.g., Maxi, Kurti, Saree, Top"
+                    : "e.g., Romper, Kids Tee, Shorts"
+              }
+              className="flex-1 min-w-0 h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm text-[#132238] focus:outline-none focus:ring-2 focus:ring-[#009B9E]"
+            />
+            <button
+              type="submit"
+              data-testid="add-subcategory-button"
+              className="inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-xl bg-[#009B9E] hover:bg-[#007F82] text-white text-xs sm:text-sm font-semibold shrink-0 cursor-pointer transition"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Add</span>
+            </button>
+          </form>
+
+          {subCatError && (
+            <p
+              role="alert"
+              data-testid="subcategory-error"
+              className="text-xs font-semibold text-[#E11D5A] bg-rose-50 border border-rose-200 rounded-xl px-3 py-2"
+            >
+              {subCatError}
+            </p>
+          )}
+
+          {activeSubCatDraft.length === 0 ? (
+            <p className="text-xs text-slate-500 bg-[#F8FAFC] border border-dashed border-[#CBD5E1] rounded-xl px-4 py-6 text-center">
+              No {activeSubCatTab} sub-categories yet. Add items above and click Save Category Settings.
+            </p>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              {activeSubCatDraft.map((item, idx) => {
+                if (editingSubCatIdx === idx) {
+                  return (
+                    <div
+                      key={`edit-${idx}`}
+                      className="inline-flex items-center gap-1 p-1 rounded-xl border border-[#009B9E] bg-[#F2FAFA]"
+                    >
+                      <input
+                        type="text"
+                        aria-label={`Rename ${item}`}
+                        data-testid="rename-subcategory-input"
+                        autoFocus
+                        value={editingSubCatValue}
+                        onChange={(e) => {
+                          setEditingSubCatValue(e.target.value);
+                          if (subCatError) setSubCatError("");
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            handleConfirmRenameSubCat(idx);
+                          } else if (e.key === "Escape") {
+                            setEditingSubCatIdx(null);
+                            setSubCatError("");
+                          }
+                        }}
+                        className="w-32 sm:w-40 h-7 px-2 rounded-lg border border-[#CBD5E1] bg-white text-xs font-semibold text-[#132238] focus:outline-none focus:ring-2 focus:ring-[#009B9E]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleConfirmRenameSubCat(idx)}
+                        aria-label="Confirm rename"
+                        className="w-7 h-7 rounded-lg bg-[#009B9E] text-white flex items-center justify-center hover:bg-[#007F82] cursor-pointer"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingSubCatIdx(null);
+                          setSubCatError("");
+                        }}
+                        aria-label="Cancel rename"
+                        className="w-7 h-7 rounded-lg bg-white border border-[#E2E8F0] text-slate-500 flex items-center justify-center hover:bg-slate-100 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  );
+                }
+
+                return (
+                  <div
+                    key={`${activeSubCatTab}-${item}-${idx}`}
+                    data-testid={`admin-subcat-chip-${item.toLowerCase().replace(/\s+/g, "-")}`}
+                    className="inline-flex items-center gap-1.5 h-9 pl-3 pr-1.5 rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] text-xs font-semibold text-[#132238]"
+                  >
+                    <span>{item}</span>
+                    <button
+                      type="button"
+                      onClick={() => handleStartRenameSubCat(idx, item)}
+                      aria-label={`Rename ${item}`}
+                      className="w-6 h-6 rounded-lg text-slate-500 hover:bg-white hover:text-[#009B9E] flex items-center justify-center transition cursor-pointer"
+                    >
+                      <Pencil className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteSubCat(idx)}
+                      aria-label={`Delete ${item}`}
+                      className="w-6 h-6 rounded-lg text-slate-500 hover:bg-rose-50 hover:text-[#E11D5A] flex items-center justify-center transition cursor-pointer"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center flex-wrap gap-3 pt-2 border-t border-[#F1F5F9]">
+          <button
+            type="button"
+            data-testid="save-category-settings"
+            disabled={savingHierarchy}
+            onClick={() => void handleSaveCategorySettings()}
+            className="w-full sm:w-auto h-11 px-6 rounded-xl bg-[#132238] hover:bg-[#1C3150] disabled:opacity-60 text-white text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer transition"
+          >
+            {savingHierarchy ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Save className="w-4 h-4" />
+            )}
+            <span>
+              {savingHierarchy
+                ? "Saving Category Settings..."
+                : "Save Category Settings"}
+            </span>
+          </button>
+          <span className="text-[11px] text-slate-500 tabular-nums">
+            {menSubCats.length} Men &middot; {womenSubCats.length} Women &middot;{" "}
+            {kidsSubCats.length} Kids
+          </span>
+        </div>
+      </div>
+
+      {/* SECTION 4: Delivery & Payment + Support & Policies */}
+      <div
+        data-testid="admin-store-settings"
+        className="bg-white rounded-2xl border border-[#E2E8F0] p-4 sm:p-6 space-y-6"
+      >
+        <div className="flex items-start justify-between flex-wrap gap-2">
+          <div>
+            <h2 className="text-base sm:text-lg font-bold text-[#132238]">
+              Delivery, Payment & Store Policies
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Synced live with Checkout, Policy Modals, and WhatsApp order links.
+            </p>
+          </div>
+          {storeSettingsStatus.state === "saved" && (
+            <span
+              data-testid="store-settings-save-status"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#E6F6F6] text-[#007F82] text-xs font-semibold"
+            >
+              <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{storeSettingsStatus.message}</span>
+            </span>
+          )}
+          {storeSettingsStatus.state === "error" && (
+            <span
+              data-testid="store-settings-save-status"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-50 text-[#E11D5A] text-xs font-semibold"
+            >
+              <AlertCircle className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{storeSettingsStatus.message}</span>
+            </span>
+          )}
+        </div>
+
+        {/* Delivery & Payment Grid */}
+        <div className="space-y-3">
+          <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+            Delivery & Payment
+          </h3>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+            <div>
+              <label
+                htmlFor="setting-delivery-charge"
+                className="block text-xs font-semibold text-slate-700 mb-1"
+              >
+                Delivery Charge (INR)
+              </label>
+              <input
+                id="setting-delivery-charge"
+                type="number"
+                min="0"
+                value={draft.delivery_charge_inr}
+                onChange={(e) =>
+                  updateField("delivery_charge_inr", e.target.value)
+                }
+                placeholder="60"
+                className="w-full h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-[#009B9E]"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="setting-free-delivery"
+                className="block text-xs font-semibold text-slate-700 mb-1"
+              >
+                Free Delivery Above (INR)
+              </label>
+              <input
+                id="setting-free-delivery"
+                type="number"
+                min="0"
+                value={draft.free_delivery_above_inr}
+                onChange={(e) =>
+                  updateField("free_delivery_above_inr", e.target.value)
+                }
+                placeholder="999 (0 disables)"
+                className="w-full h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-[#009B9E]"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="setting-delivery-eta"
+                className="block text-xs font-semibold text-slate-700 mb-1"
+              >
+                Estimated Delivery Text
+              </label>
+              <input
+                id="setting-delivery-eta"
+                type="text"
+                value={draft.delivery_eta_text}
+                onChange={(e) =>
+                  updateField("delivery_eta_text", e.target.value)
+                }
+                placeholder="3-5 business days"
+                className="w-full h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm focus:outline-none focus:ring-2 focus:ring-[#009B9E]"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={codEnabled}
+              onClick={() =>
+                updateField("cod_enabled", codEnabled ? "false" : "true")
+              }
+              className="flex items-center justify-between gap-3 p-3.5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] hover:border-[#009B9E] transition cursor-pointer text-left"
+            >
+              <div>
+                <p className="text-xs font-bold text-[#132238]">
+                  Cash on Delivery (COD)
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  Show COD option at checkout
+                </p>
+              </div>
+              <span
+                className={`relative w-10 h-6 rounded-full shrink-0 transition-colors ${
+                  codEnabled ? "bg-[#009B9E]" : "bg-slate-300"
+                }`}
+              >
+                <span
+                  className={`absolute top-1 left-1 w-4 h-4 rounded-full bg-white shadow-xs transition-transform ${
+                    codEnabled ? "translate-x-4" : "translate-x-0"
+                  }`}
+                />
+              </span>
+            </button>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={upiEnabled}
+              onClick={() =>
+                updateField("upi_enabled", upiEnabled ? "false" : "true")
+              }
+              className="flex items-center justify-between gap-3 p-3.5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] hover:border-[#009B9E] transition cursor-pointer text-left"
+            >
+              <div>
+                <p className="text-xs font-bold text-[#132238]">
+                  UPI (GPay / PhonePe / Paytm)
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  Requires a non-empty UPI ID below
+                </p>
+              </div>
+              <span
+                className={`relative w-10 h-6 rounded-full shrink-0 transition-colors ${
+                  upiEnabled ? "bg-[#009B9E]" : "bg-slate-300"
+                }`}
+              >
+                <span
+                  className={`absolute top-1 left-1 w-4 h-4 rounded-full bg-white shadow-xs transition-transform ${
+                    upiEnabled ? "translate-x-4" : "translate-x-0"
+                  }`}
+                />
+              </span>
+            </button>
+          </div>
+
+          <div>
+            <label
+              htmlFor="setting-upi-id"
+              className="block text-xs font-semibold text-slate-700 mb-1"
+            >
+              Store UPI ID
+            </label>
+            <input
+              id="setting-upi-id"
+              type="text"
+              value={draft.upi_id}
+              onChange={(e) => updateField("upi_id", e.target.value)}
+              placeholder="e.g., zoodicollection@okaxis"
+              className="w-full h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm focus:outline-none focus:ring-2 focus:ring-[#009B9E]"
+            />
+          </div>
+        </div>
+
+        {/* Support & Policies Grid */}
+        <div className="space-y-3 pt-4 border-t border-[#E2E8F0]">
+          <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+            Support & Policies
+          </h3>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div>
+              <label
+                htmlFor="setting-support-wa"
+                className="block text-xs font-semibold text-slate-700 mb-1"
+              >
+                Support WhatsApp Number (with country code)
+              </label>
+              <input
+                id="setting-support-wa"
+                type="tel"
+                value={draft.support_whatsapp}
+                onChange={(e) =>
+                  updateField("support_whatsapp", e.target.value)
+                }
+                placeholder="e.g., 918943182858"
+                className="w-full h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-[#009B9E]"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="setting-support-email"
+                className="block text-xs font-semibold text-slate-700 mb-1"
+              >
+                Support Email
+              </label>
+              <input
+                id="setting-support-email"
+                type="email"
+                value={draft.support_email}
+                onChange={(e) => updateField("support_email", e.target.value)}
+                placeholder="support@zoodicollection.com"
+                className="w-full h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm focus:outline-none focus:ring-2 focus:ring-[#009B9E]"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="setting-return-days"
+                className="block text-xs font-semibold text-slate-700 mb-1"
+              >
+                Return / Exchange Window (days)
+              </label>
+              <input
+                id="setting-return-days"
+                type="number"
+                min="0"
+                value={draft.return_policy_days}
+                onChange={(e) =>
+                  updateField("return_policy_days", e.target.value)
+                }
+                placeholder="7"
+                className="w-full h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-[#009B9E]"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="setting-store-location"
+                className="block text-xs font-semibold text-slate-700 mb-1"
+              >
+                Store Location
+              </label>
+              <input
+                id="setting-store-location"
+                type="text"
+                value={draft.store_location}
+                onChange={(e) => updateField("store_location", e.target.value)}
+                placeholder="Mannarkkad, Kerala"
+                className="w-full h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm focus:outline-none focus:ring-2 focus:ring-[#009B9E]"
+              />
+            </div>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          data-testid="save-store-settings"
+          disabled={savingStoreSettings}
+          onClick={() => void handleSaveStoreSettings()}
+          className="w-full sm:w-auto h-11 px-6 rounded-xl bg-[#132238] hover:bg-[#1C3150] disabled:opacity-60 text-white text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer transition"
+        >
+          {savingStoreSettings ? (
+            <Loader2 className="w-4 h-4 animate-spin" />
+          ) : (
+            <Save className="w-4 h-4" />
+          )}
+          <span>
+            {savingStoreSettings
+              ? "Saving Store Settings..."
+              : "Save Store Settings"}
           </span>
         </button>
       </div>

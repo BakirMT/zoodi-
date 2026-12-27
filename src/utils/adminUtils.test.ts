@@ -105,6 +105,8 @@ test("splitEditableFields separates Basic Info from dynamic category specs", () 
     "Image URL(s)": "https://example.com/a.jpg",
     Publish: "Published",
     Tags: "Trending, Featured",
+    "Fashion Section": "Men",
+    "Sub-Category": "T-Shirt",
     Fabric: "100% Cotton",
     GSM: 240,
   });

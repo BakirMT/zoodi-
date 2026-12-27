@@ -32,6 +32,11 @@ export function ProductCard({ product, onOpen, onQuickAdd }: ProductCardProps) {
         <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-md bg-white/95 backdrop-blur-sm border border-[#E2E8F0] text-[10px] font-semibold text-[#132238] tracking-wide tabular-nums shadow-xs">
           {product.id}
         </span>
+        {!product.inStock && (
+          <span className="absolute top-2.5 right-2.5 px-2 py-0.5 rounded-md bg-[#E11D5A] text-white text-[10px] font-bold shadow-xs">
+            Out of Stock
+          </span>
+        )}
       </button>
 
       {/* Card body */}

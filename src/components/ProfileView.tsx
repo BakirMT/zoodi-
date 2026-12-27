@@ -12,15 +12,20 @@ import {
   Heart,
   Loader2,
   LogOut,
-  MapPin,
   RefreshCw,
-  Save,
   ShoppingBag,
+  Truck,
   User as UserIcon,
 } from "lucide-react";
 import { auth, googleProvider } from "../firebase";
 import { fetchOrders } from "../services/api";
-import type { CustomerDetails, OrderRecord, Product } from "../types";
+import type {
+  CustomerDetails,
+  OrderRecord,
+  OrderStatus,
+  Product,
+  SavedAddress,
+} from "../types";
 import {
   filterCustomerOrders,
   getUserInitials,
@@ -28,16 +33,24 @@ import {
 } from "../utils/authUtils";
 import { formatINR } from "../utils/productUtils";
 import { InstallAppCard } from "./InstallAppCard";
+import { NotificationOptInCard } from "./NotificationOptInCard";
 import { ProductVisual } from "./ProductVisual";
+import { SavedAddressesManager } from "./SavedAddressesManager";
 
 interface ProfileViewProps {
   user: User | null;
   authReady: boolean;
   savedDetails: CustomerDetails;
+  savedAddresses: SavedAddress[];
   favorites: string[];
   localOrderIds: string[];
   products: Product[];
   onSaveDetails: (details: CustomerDetails) => void;
+  onSaveAddress: (
+    address: Omit<SavedAddress, "id" | "updatedAt"> & { id?: string }
+  ) => Promise<void>;
+  onDeleteAddress: (id: string) => Promise<void>;
+  onSetDefaultAddress: (id: string) => Promise<void>;
   onOpenProduct: (product: Product) => void;
   onAddToCart: (product: Product) => void;
   onNotify: (type: "success" | "error" | "info", text: string) => void;
@@ -45,14 +58,29 @@ interface ProfileViewProps {
 
 type AuthMode = "signin" | "signup";
 
+const ORDER_STATUS_BADGE: Record<OrderStatus, string> = {
+  Pending: "bg-amber-50 text-amber-800 border-amber-200",
+  Confirmed: "bg-[#E6F6F6] text-[#007F82] border-[#009B9E]/30",
+  Packed: "bg-indigo-50 text-indigo-800 border-indigo-200",
+  Shipped: "bg-sky-50 text-sky-800 border-sky-200",
+  "Out for Delivery": "bg-teal-50 text-teal-800 border-teal-200",
+  Delivered: "bg-emerald-50 text-emerald-800 border-emerald-200",
+  Cancelled: "bg-rose-50 text-[#E11D5A] border-rose-200",
+  Returned: "bg-slate-100 text-slate-700 border-slate-300",
+};
+
 export function ProfileView({
   user,
   authReady,
   savedDetails,
+  savedAddresses,
   favorites,
   localOrderIds,
   products,
   onSaveDetails,
+  onSaveAddress,
+  onDeleteAddress,
+  onSetDefaultAddress,
   onOpenProduct,
   onAddToCart,
   onNotify,
@@ -64,17 +92,8 @@ export function ProfileView({
   const [submitting, setSubmitting] = useState(false);
   const [authError, setAuthError] = useState("");
 
-  const [detailsForm, setDetailsForm] = useState<CustomerDetails>(savedDetails);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [ordersLoading, setOrdersLoading] = useState(false);
-
-  useEffect(() => {
-    setDetailsForm({
-      name: savedDetails.name || user?.displayName || "",
-      phone: savedDetails.phone || "",
-      address: savedDetails.address || "",
-    });
-  }, [savedDetails, user]);
 
   const loadMyOrders = useCallback(async () => {
     if (!user) return;
@@ -84,7 +103,8 @@ export function ProfileView({
       const matched = filterCustomerOrders(
         all,
         savedDetails.phone,
-        localOrderIds
+        localOrderIds,
+        user.email
       );
       setOrders(matched);
     } catch {
@@ -176,16 +196,6 @@ export function ProfileView({
     }
   };
 
-  const handleSaveAddress = (e: React.FormEvent) => {
-    e.preventDefault();
-    onSaveDetails({
-      name: detailsForm.name.trim(),
-      phone: detailsForm.phone.trim(),
-      address: detailsForm.address.trim(),
-    });
-    onNotify("success", "Delivery details saved to your profile");
-  };
-
   const favoriteProducts = products.filter((p) => favorites.includes(p.id));
 
   if (!authReady) {
@@ -212,11 +222,10 @@ export function ProfileView({
               {authMode === "signin" ? "Welcome Back" : "Create Account"}
             </h1>
             <p className="text-xs sm:text-sm text-slate-500">
-              Sign in to save your delivery details, favorites, and track orders.
+              Sign in to save your delivery addresses, favorites, and track orders.
             </p>
           </div>
 
-          {/* Mode Tabs */}
           <div
             role="tablist"
             aria-label="Authentication mode"
@@ -390,17 +399,17 @@ export function ProfileView({
         </div>
 
         <InstallAppCard />
+        <NotificationOptInCard onNotify={onNotify} />
       </section>
     );
   }
 
-  // Signed-in Customer Profile View
   const initials = getUserInitials(user.displayName, user.email);
 
   return (
     <section
       aria-label="Customer profile"
-      className="max-w-4xl mx-auto px-3 sm:px-6 pt-4 pb-28 md:pb-14 space-y-5"
+      className="max-w-5xl mx-auto px-3 sm:px-6 pt-4 pb-28 md:pb-14 space-y-5"
     >
       {/* Profile Hero Header */}
       <div className="bg-white rounded-2xl border border-[#E2E8F0] p-5 flex items-center justify-between gap-4 flex-wrap">
@@ -438,84 +447,22 @@ export function ProfileView({
       </div>
 
       <InstallAppCard />
+      <NotificationOptInCard userEmail={user.email} onNotify={onNotify} />
 
-      {/* Saved Delivery Details + Order History */}
+      {/* Saved Addresses Manager + My Orders */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <form
-          onSubmit={handleSaveAddress}
-          className="lg:col-span-5 bg-white rounded-2xl border border-[#E2E8F0] p-4 sm:p-5 space-y-3.5"
-        >
-          <div className="flex items-center gap-2">
-            <MapPin className="w-4 h-4 text-[#009B9E]" aria-hidden="true" />
-            <h2 className="text-sm font-bold text-[#132238]">
-              Saved Delivery Details
-            </h2>
-          </div>
-
-          <div>
-            <label
-              htmlFor="profile-name"
-              className="block text-xs font-semibold text-slate-600 mb-1"
-            >
-              Full Name
-            </label>
-            <input
-              id="profile-name"
-              type="text"
-              value={detailsForm.name}
-              onChange={(e) =>
-                setDetailsForm((prev) => ({ ...prev, name: e.target.value }))
-              }
-              className="w-full h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm focus:outline-none focus:ring-2 focus:ring-[#009B9E]"
-            />
-          </div>
-
-          <div>
-            <label
-              htmlFor="profile-phone"
-              className="block text-xs font-semibold text-slate-600 mb-1"
-            >
-              Phone Number
-            </label>
-            <input
-              id="profile-phone"
-              type="tel"
-              value={detailsForm.phone}
-              onChange={(e) =>
-                setDetailsForm((prev) => ({ ...prev, phone: e.target.value }))
-              }
-              placeholder="+91 XXXXX XXXXX"
-              className="w-full h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-[#009B9E]"
-            />
-          </div>
-
-          <div>
-            <label
-              htmlFor="profile-address"
-              className="block text-xs font-semibold text-slate-600 mb-1"
-            >
-              Default Address
-            </label>
-            <textarea
-              id="profile-address"
-              rows={3}
-              value={detailsForm.address}
-              onChange={(e) =>
-                setDetailsForm((prev) => ({ ...prev, address: e.target.value }))
-              }
-              placeholder="House / Street, City, State, Pincode"
-              className="w-full px-3 py-2 rounded-xl border border-[#CBD5E1] text-sm focus:outline-none focus:ring-2 focus:ring-[#009B9E] resize-none"
-            />
-          </div>
-
-          <button
-            type="submit"
-            className="w-full h-10 rounded-xl bg-[#009B9E] hover:bg-[#007F82] text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 transition cursor-pointer"
-          >
-            <Save className="w-4 h-4" />
-            <span>Save Delivery Details</span>
-          </button>
-        </form>
+        <div className="lg:col-span-5 bg-white rounded-2xl border border-[#E2E8F0] p-4 sm:p-5">
+          <SavedAddressesManager
+            addresses={savedAddresses}
+            defaultName={savedDetails.name || user.displayName || ""}
+            defaultPhone={savedDetails.phone || ""}
+            mode="manage"
+            onSaveAddress={onSaveAddress}
+            onDeleteAddress={onDeleteAddress}
+            onSetDefaultAddress={onSetDefaultAddress}
+            onNotify={onNotify}
+          />
+        </div>
 
         <div className="lg:col-span-7 bg-white rounded-2xl border border-[#E2E8F0] p-4 sm:p-5 space-y-3">
           <div className="flex items-center justify-between gap-2">
@@ -548,25 +495,68 @@ export function ProfileView({
                 No orders matched yet
               </p>
               <p className="text-xs text-slate-500">
-                Orders placed from this device or matching your saved phone number will appear here.
+                Orders placed from this account, email, phone, or device will appear here.
               </p>
             </div>
           ) : (
-            <div className="divide-y divide-[#E2E8F0]">
+            <div className="space-y-3">
               {orders.map((order) => (
-                <div key={order.orderId} className="py-3 space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-bold text-[#132238] tabular-nums">
-                      {order.orderId}
-                    </span>
-                    <span className="text-xs font-semibold text-[#007F82] bg-[#E6F6F6] px-2 py-0.5 rounded-md">
+                <div
+                  key={order.orderId}
+                  className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-bold text-[#132238] tabular-nums">
+                        {order.orderId}
+                      </span>
+                      <span className="text-[11px] text-slate-400">
+                        {order.date}
+                      </span>
+                    </div>
+                    <span
+                      className={`text-[11px] font-bold px-2 py-0.5 rounded-md border ${
+                        ORDER_STATUS_BADGE[order.status]
+                      }`}
+                    >
                       {order.status}
                     </span>
                   </div>
-                  <p className="text-xs text-slate-600">{order.itemsSummary}</p>
-                  <div className="flex items-center justify-between text-xs pt-0.5">
-                    <span className="text-slate-400">{order.date}</span>
-                    <span className="font-bold text-[#132238] tabular-nums">
+
+                  <p className="text-xs font-medium text-[#132238] leading-snug">
+                    {order.itemsSummary}
+                  </p>
+
+                  <div className="flex items-center justify-between flex-wrap gap-2 text-[11px] text-slate-600">
+                    <span>
+                      Payment:{" "}
+                      <strong className="text-[#132238]">
+                        {order.paymentMethod || "COD"}
+                      </strong>{" "}
+                      ({order.paymentStatus})
+                    </span>
+                    <span className="tabular-nums">
+                      Delivery:{" "}
+                      <strong>
+                        {order.deliveryCharge > 0
+                          ? formatINR(order.deliveryCharge)
+                          : "FREE"}
+                      </strong>
+                    </span>
+                  </div>
+
+                  {order.trackingId && (
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-[#007F82] bg-[#E6F6F6] border border-[#009B9E]/25 rounded-lg px-2.5 py-1.5">
+                      <Truck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span className="break-all">
+                        Tracking: {order.trackingId}
+                      </span>
+                    </div>
+                  )}
+
+                  <div className="pt-1.5 border-t border-[#E2E8F0] flex items-center justify-between text-xs">
+                    <span className="text-slate-500 font-medium">Grand Total</span>
+                    <span className="text-sm font-extrabold text-[#132238] tabular-nums">
                       {formatINR(order.total)}
                     </span>
                   </div>

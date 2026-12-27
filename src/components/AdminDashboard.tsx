@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { signInWithPopup, signOut, type User } from "firebase/auth";
 import {
   ArrowLeft,
   BarChart3,
@@ -8,23 +9,30 @@ import {
   Lock,
   LogOut,
   Package,
+  ShieldAlert,
   ShoppingBag,
 } from "lucide-react";
-import { CONFIG } from "../config";
+import { CONFIG, isAuthorizedAdminEmail } from "../config";
+import { auth, googleProvider } from "../firebase";
 import { fetchAdminProducts, fetchOrders } from "../services/api";
 import type {
   AdminTab,
   OrderRecord,
   OrderStatus,
+  PaymentStatus,
   Product,
   StorefrontSettings,
 } from "../types";
+import { mapFirebaseAuthError } from "../utils/authUtils";
+import { NotificationOptInCard } from "./NotificationOptInCard";
 import { AdminAnalyticsTab } from "./admin/AdminAnalyticsTab";
 import { AdminOrdersTab } from "./admin/AdminOrdersTab";
 import { AdminProductEditorTab } from "./admin/AdminProductEditorTab";
 import { AdminStorefrontTab } from "./admin/AdminStorefrontTab";
 
 interface AdminDashboardProps {
+  user: User | null;
+  authReady: boolean;
   unlocked: boolean;
   settings: StorefrontSettings;
   onUnlock: () => void;
@@ -36,6 +44,8 @@ interface AdminDashboardProps {
 }
 
 export function AdminDashboard({
+  user,
+  authReady,
   unlocked,
   settings,
   onUnlock,
@@ -48,6 +58,7 @@ export function AdminDashboard({
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [authError, setAuthError] = useState("");
+  const [signingIn, setSigningIn] = useState(false);
 
   const [activeTab, setActiveTab] = useState<AdminTab>("analytics");
   const [requestedProductId, setRequestedProductId] = useState<string | null>(
@@ -114,12 +125,26 @@ export function AdminDashboard({
     }
   }, []);
 
+  const isEmailAuthorized = isAuthorizedAdminEmail(user?.email);
+
   useEffect(() => {
-    if (unlocked) {
+    if (unlocked && isEmailAuthorized) {
       void loadAdminCatalog();
       void loadOrders();
     }
-  }, [unlocked, loadAdminCatalog, loadOrders]);
+  }, [unlocked, isEmailAuthorized, loadAdminCatalog, loadOrders]);
+
+  const handleGoogleAdminSignIn = async () => {
+    setAuthError("");
+    setSigningIn(true);
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+      setAuthError(mapFirebaseAuthError(err));
+    } finally {
+      setSigningIn(false);
+    }
+  };
 
   const handlePasswordSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -143,13 +168,101 @@ export function AdminDashboard({
     setActiveTab("products");
   };
 
-  const handleOrderStatusUpdated = (orderId: string, status: OrderStatus) => {
+  const handleOrderStatusUpdated = (
+    orderId: string,
+    status: OrderStatus,
+    extras?: { paymentStatus?: PaymentStatus; trackingId?: string }
+  ) => {
     setOrders((prev) =>
       prev.map((order) =>
-        order.orderId === orderId ? { ...order, status } : order
+        order.orderId === orderId
+          ? {
+              ...order,
+              status,
+              ...(extras?.paymentStatus !== undefined
+                ? { paymentStatus: extras.paymentStatus }
+                : {}),
+              ...(extras?.trackingId !== undefined
+                ? { trackingId: extras.trackingId }
+                : {}),
+            }
+          : order
       )
     );
   };
+
+  if (!authReady) {
+    return (
+      <section className="max-w-sm mx-auto px-4 pt-16 text-center text-sm text-slate-500">
+        Checking admin session...
+      </section>
+    );
+  }
+
+  // Enforce Firebase Admin email check BEFORE showing admin unlock or tools
+  if (!user || !isEmailAuthorized) {
+    return (
+      <section
+        aria-label="Admin authentication required"
+        data-testid="admin-email-gate"
+        className="max-w-sm mx-auto px-4 pt-10 pb-28 md:pb-12"
+      >
+        <div className="bg-white rounded-3xl border border-[#E2E8F0] shadow-sm p-6 sm:p-8 space-y-5 text-center">
+          <div className="w-14 h-14 mx-auto rounded-2xl bg-[#132238] text-white flex items-center justify-center shadow-md">
+            <ShieldAlert className="w-6 h-6" />
+          </div>
+          <div className="space-y-1.5">
+            <h1 className="text-xl font-bold text-[#132238]">
+              {!user ? "Admin Sign-In Required" : "Access Restricted"}
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-500 leading-relaxed">
+              {!user
+                ? "Sign in with your authorized store owner Google account to access the ZOODI Admin Panel."
+                : `Signed in as ${user.email || "unknown account"}, which does not have admin access.`}
+            </p>
+          </div>
+
+          {authError && (
+            <p
+              role="alert"
+              className="text-xs font-semibold text-[#E11D5A] bg-rose-50 border border-rose-200 rounded-xl px-3 py-2"
+            >
+              {authError}
+            </p>
+          )}
+
+          {!user ? (
+            <button
+              type="button"
+              disabled={signingIn}
+              data-testid="admin-google-signin-btn"
+              onClick={() => void handleGoogleAdminSignIn()}
+              className="w-full h-11 rounded-xl bg-[#132238] hover:bg-[#1C3150] disabled:opacity-60 text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition cursor-pointer"
+            >
+              <span>{signingIn ? "Signing in..." : "Sign in with Google"}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void signOut(auth)}
+              className="w-full h-11 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-[#E11D5A] text-sm font-bold transition cursor-pointer"
+            >
+              Sign Out & Switch Account
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={onExitToStore}
+            className="w-full inline-flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-[#132238] cursor-pointer"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Return to Storefront</span>
+          </button>
+        </div>
+      </section>
+    );
+  }
 
   if (!unlocked) {
     return (
@@ -358,12 +471,14 @@ export function AdminDashboard({
       {activeTab === "products" && (
         <AdminProductEditorTab
           catalogProducts={adminProducts}
+          settings={settings}
           requestedProductId={requestedProductId}
           onClearRequestedProduct={() => setRequestedProductId(null)}
           onSaved={async (options) => {
             await loadAdminCatalog(options);
             onStorefrontDataChanged();
           }}
+          onSaveSettings={onSaveSettings}
           onPatchProductLocal={handlePatchAdminProductLocal}
           onNotify={onNotify}
         />
@@ -378,14 +493,23 @@ export function AdminDashboard({
       )}
 
       {activeTab === "orders" && (
-        <AdminOrdersTab
-          orders={orders}
-          loading={ordersLoading}
-          error={ordersError}
-          onRefresh={() => void loadOrders()}
-          onOrderStatusUpdated={handleOrderStatusUpdated}
-          onNotify={onNotify}
-        />
+        <div className="space-y-4">
+          <NotificationOptInCard
+            userEmail={user.email}
+            title="New Order Alerts"
+            description="Enable push notifications on this device to get alerted immediately when a customer places an order."
+            compact
+            onNotify={onNotify}
+          />
+          <AdminOrdersTab
+            orders={orders}
+            loading={ordersLoading}
+            error={ordersError}
+            onRefresh={() => void loadOrders()}
+            onOrderStatusUpdated={handleOrderStatusUpdated}
+            onNotify={onNotify}
+          />
+        </div>
       )}
 
       {/* Bottom connection indicator */}

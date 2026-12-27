@@ -7,9 +7,17 @@ import type {
   PublishStatus,
   RawSheetRecord,
 } from "../types";
+import {
+  parseColorImages,
+  parseColorList,
+} from "./colorUtils";
 
 const BASE_META_FIELDS = new Set([
   "category",
+  "fashion section",
+  "fashionsection",
+  "sub-category",
+  "subcategory",
   "product id",
   "product name",
   "brand",
@@ -20,6 +28,11 @@ const BASE_META_FIELDS = new Set([
   "stock quantity",
   "image url(s)",
   "image urls",
+  "color",
+  "colors",
+  "color count",
+  "color images",
+  "out of stock colors",
   "status",
   "publish",
   "tags",
@@ -78,6 +91,19 @@ const SPEC_LABEL_MAP: Record<string, string> = {
 function toCleanString(value: unknown): string {
   if (value === null || value === undefined) return "";
   return String(value).trim();
+}
+
+export function getRawFieldCaseInsensitive(
+  raw: RawSheetRecord,
+  ...candidates: string[]
+): string {
+  const lowered = new Set(candidates.map((c) => c.trim().toLowerCase()));
+  for (const [key, value] of Object.entries(raw)) {
+    if (lowered.has(key.trim().toLowerCase())) {
+      return toCleanString(value);
+    }
+  }
+  return "";
 }
 
 function toFiniteNumber(value: unknown): number | null {
@@ -265,6 +291,34 @@ export function normalizeProduct(
 ): Product {
   const id = toCleanString(raw["Product ID"]) || "ZD-ITEM";
   const category = toCleanString(raw["Category"]) || fallbackCategory || "General";
+  const fashionSection = getRawFieldCaseInsensitive(
+    raw,
+    "Fashion Section",
+    "FashionSection"
+  );
+  const subCategory = getRawFieldCaseInsensitive(
+    raw,
+    "Sub-Category",
+    "SubCategory"
+  );
+  const sleeveType = getRawFieldCaseInsensitive(
+    raw,
+    "Sleeve Type",
+    "Sleeve"
+  );
+  const fitType = getRawFieldCaseInsensitive(raw, "Fit Type", "Fit");
+  const concentration = getRawFieldCaseInsensitive(
+    raw,
+    "Concentration (EDP/EDT/Attar)",
+    "Concentration"
+  );
+  const gender = getRawFieldCaseInsensitive(raw, "Gender");
+  const fragranceNotes = getRawFieldCaseInsensitive(
+    raw,
+    "Fragrance Notes / Scent",
+    "Fragrance Notes",
+    "Scent"
+  );
   const rawName = toCleanString(raw["Product Name"]);
   const name = deriveDisplayName(raw, category, id);
   const brand = toCleanString(raw["Brand"]);
@@ -283,11 +337,13 @@ export function normalizeProduct(
 
   const stockQuantity = toFiniteNumber(raw["Stock Quantity"]);
   const rawStatus = toCleanString(raw["Status"]);
-  const inStock = rawStatus
-    ? rawStatus.toLowerCase().includes("in stock")
-    : stockQuantity === null
-      ? true
-      : stockQuantity > 0;
+  const isOutByStatus = rawStatus.toLowerCase().includes("out of stock");
+  const isOutByQty = stockQuantity !== null && stockQuantity <= 0;
+  const inStock = isOutByStatus || isOutByQty
+    ? false
+    : rawStatus
+      ? rawStatus.toLowerCase().includes("in stock")
+      : true;
   const status = rawStatus || (inStock ? "In Stock" : "Out of Stock");
 
   const publishStatus = parsePublishStatus(raw["Publish"] ?? raw["publish"]);
@@ -301,6 +357,20 @@ export function normalizeProduct(
   );
   const images = parseImageUrls(rawImageField);
 
+  const colors = parseColorList(
+    getRawFieldCaseInsensitive(raw, "Color", "Colors")
+  );
+  const colorImages = parseColorImages(
+    getRawFieldCaseInsensitive(raw, "Color Images", "ColorImages")
+  );
+  const outOfStockColors = parseColorList(
+    getRawFieldCaseInsensitive(
+      raw,
+      "Out of Stock Colors",
+      "OutOfStockColors"
+    )
+  );
+
   const description = toCleanString(raw["Description"]);
 
   return {
@@ -308,6 +378,13 @@ export function normalizeProduct(
     name,
     rawName,
     category,
+    fashionSection,
+    subCategory,
+    sleeveType,
+    fitType,
+    concentration,
+    gender,
+    fragranceNotes,
     brand,
     origin,
     collection,
@@ -325,6 +402,9 @@ export function normalizeProduct(
     images,
     rawImageField,
     sizes: extractSizes(raw),
+    colors,
+    colorImages,
+    outOfStockColors,
     specs: extractSpecs(raw),
     raw,
   };
@@ -343,35 +423,376 @@ export function formatINR(amount: number | null): string {
   return `${CONFIG.CURRENCY_SYMBOL}${Math.round(amount).toLocaleString("en-IN")}`;
 }
 
-export function filterProducts(
-  products: Product[],
-  category: string,
-  searchQuery: string
-): Product[] {
-  const q = searchQuery.trim().toLowerCase();
-  const normalizedCategory = category.trim().toLowerCase();
+export type ProductSortOption = "default" | "price_asc" | "price_desc";
 
-  return products.filter((product) => {
+export interface CatalogFilterOptions {
+  category: string;
+  fashionSection?: string;
+  subCategories?: string[];
+  sleeveTypes?: string[];
+  fitTypes?: string[];
+  brands?: string[];
+  concentrations?: string[];
+  genders?: string[];
+  perfumeKeywords?: string[];
+  tags?: HomepageSectionTag[];
+  inStockOnly?: boolean;
+  sortBy?: ProductSortOption;
+  searchQuery?: string;
+}
+
+export interface SubCategoryCount {
+  name: string;
+  count: number;
+}
+
+function toLowerSet(values?: string[]): Set<string> {
+  return new Set(
+    (values ?? []).map((v) => v.trim().toLowerCase()).filter(Boolean)
+  );
+}
+
+function matchesSmartSearch(product: Product, query: string): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  const productStyle = getRawFieldCaseInsensitive(product.raw, "Product Style");
+  const haystack = [
+    product.id,
+    product.name,
+    product.rawName,
+    product.category,
+    product.fashionSection,
+    product.subCategory,
+    productStyle,
+    product.sleeveType,
+    product.fitType,
+    product.brand,
+    product.collection,
+    product.concentration,
+    product.gender,
+    product.fragranceNotes,
+    product.tags.join(" "),
+    product.description,
+  ]
+    .join(" ")
+    .toLowerCase();
+  return haystack.includes(q);
+}
+
+export function isProductAvailable(product: Product): boolean {
+  return (
+    product.inStock &&
+    (product.stockQuantity === null || product.stockQuantity > 0)
+  );
+}
+
+export function applyCatalogFilters(
+  products: Product[],
+  options: CatalogFilterOptions
+): Product[] {
+  const normalizedCategory = options.category.trim().toLowerCase();
+  const normalizedSection = (options.fashionSection ?? "").trim().toLowerCase();
+  const subCatSet = toLowerSet(options.subCategories);
+  const sleeveSet = toLowerSet(options.sleeveTypes);
+  const fitSet = toLowerSet(options.fitTypes);
+  const brandSet = toLowerSet(options.brands);
+  const concentrationSet = toLowerSet(options.concentrations);
+  const genderSet = toLowerSet(options.genders);
+  const keywordList = Array.from(toLowerSet(options.perfumeKeywords));
+  const selectedTags = options.tags ?? [];
+  const inStockOnly = Boolean(options.inStockOnly);
+  const sortBy = options.sortBy ?? "default";
+  const searchQuery = options.searchQuery ?? "";
+
+  const filtered = products.filter((product) => {
     const matchesCategory =
       !normalizedCategory ||
       normalizedCategory === "all" ||
       product.category.toLowerCase() === normalizedCategory;
     if (!matchesCategory) return false;
 
-    if (!q) return true;
-    const haystack = [
-      product.id,
-      product.name,
-      product.rawName,
-      product.category,
-      product.brand,
-      product.collection,
-      product.description,
-    ]
-      .join(" ")
-      .toLowerCase();
-    return haystack.includes(q);
+    if (normalizedSection && normalizedSection !== "all") {
+      const pSection = product.fashionSection.trim().toLowerCase();
+      if (!pSection || pSection !== normalizedSection) return false;
+    }
+
+    if (subCatSet.size > 0) {
+      const pSub = product.subCategory.trim().toLowerCase();
+      if (!pSub || !subCatSet.has(pSub)) return false;
+    }
+
+    if (sleeveSet.size > 0) {
+      const pSleeve = product.sleeveType.trim().toLowerCase();
+      if (!pSleeve || !sleeveSet.has(pSleeve)) return false;
+    }
+
+    if (fitSet.size > 0) {
+      const pFit = product.fitType.trim().toLowerCase();
+      if (!pFit || !fitSet.has(pFit)) return false;
+    }
+
+    if (brandSet.size > 0) {
+      const pBrand = product.brand.trim().toLowerCase();
+      if (!pBrand || !brandSet.has(pBrand)) return false;
+    }
+
+    if (concentrationSet.size > 0) {
+      const pConc = product.concentration.trim().toLowerCase();
+      if (!pConc || !concentrationSet.has(pConc)) return false;
+    }
+
+    if (genderSet.size > 0) {
+      const pGender = product.gender.trim().toLowerCase();
+      if (!pGender || !genderSet.has(pGender)) return false;
+    }
+
+    if (keywordList.length > 0) {
+      const scentText = [
+        product.fragranceNotes,
+        product.name,
+        product.rawName,
+        product.description,
+      ]
+        .join(" ")
+        .toLowerCase();
+      const matchesKeyword = keywordList.some((kw) => scentText.includes(kw));
+      if (!matchesKeyword) return false;
+    }
+
+    if (selectedTags.length > 0) {
+      const hasAnyTag = selectedTags.some((tag) => hasProductTag(product, tag));
+      if (!hasAnyTag) return false;
+    }
+
+    if (inStockOnly && !isProductAvailable(product)) {
+      return false;
+    }
+
+    return matchesSmartSearch(product, searchQuery);
   });
+
+  if (sortBy === "default") return filtered;
+
+  return [...filtered].sort((a, b) => {
+    const aPrice = a.effectivePrice;
+    const bPrice = b.effectivePrice;
+    if (aPrice === null && bPrice === null) return 0;
+    if (aPrice === null) return 1;
+    if (bPrice === null) return -1;
+    return sortBy === "price_asc" ? aPrice - bPrice : bPrice - aPrice;
+  });
+}
+
+export function filterProducts(
+  products: Product[],
+  category: string,
+  searchQuery: string
+): Product[] {
+  return applyCatalogFilters(products, { category, searchQuery });
+}
+
+/**
+ * Counts Published Fashion products per sub-category (case-insensitive).
+ * Uses `allowedSubCategories` from Google Sheets Settings as the canonical list;
+ * only falls back to distinct populated product values if Settings is empty.
+ */
+export function getSubCategoryCounts(
+  products: Product[],
+  allowedSubCategories: string[]
+): SubCategoryCount[] {
+  const publishedFashion = products.filter(
+    (p) => p.isPublished && p.category.trim().toLowerCase() === "fashion"
+  );
+
+  const countMap = new Map<string, number>();
+  const casingFromProducts = new Map<string, string>();
+  for (const product of publishedFashion) {
+    const clean = product.subCategory.trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    countMap.set(key, (countMap.get(key) || 0) + 1);
+    if (!casingFromProducts.has(key)) {
+      casingFromProducts.set(key, clean);
+    }
+  }
+
+  if (allowedSubCategories.length > 0) {
+    return allowedSubCategories.map((name) => ({
+      name,
+      count: countMap.get(name.trim().toLowerCase()) || 0,
+    }));
+  }
+
+  return Array.from(casingFromProducts.entries()).map(([key, name]) => ({
+    name,
+    count: countMap.get(key) || 0,
+  }));
+}
+
+/**
+ * Returns only Fashion sub-categories that currently have at least 1 Published product.
+ */
+export function getPopulatedSubCategories(
+  products: Product[],
+  allowedSubCategories: string[]
+): SubCategoryCount[] {
+  return getSubCategoryCounts(products, allowedSubCategories).filter(
+    (entry) => entry.count > 0
+  );
+}
+
+const KNOWN_PERFUME_KEYWORDS = [
+  "Oud",
+  "Amber",
+  "Musk",
+  "Vanilla",
+  "Rose",
+  "Sandalwood",
+  "Citrus",
+  "Woody",
+  "Fresh",
+  "Floral",
+  "Spicy",
+  "Jasmine",
+  "Leather",
+  "Aquatic",
+] as const;
+
+function filterPublishedByCategory(
+  products: Product[],
+  category: string
+): Product[] {
+  const norm = category.trim().toLowerCase();
+  return products.filter((p) => {
+    if (!p.isPublished) return false;
+    if (!norm || norm === "all") return true;
+    return p.category.trim().toLowerCase() === norm;
+  });
+}
+
+/**
+ * Counts Published products per Level 2 Fashion Section (case-insensitive).
+ */
+export function getFashionSectionCounts(
+  products: Product[],
+  category: string,
+  sections: string[]
+): SubCategoryCount[] {
+  const scoped = filterPublishedByCategory(products, category);
+  const countMap = new Map<string, number>();
+  for (const product of scoped) {
+    const clean = product.fashionSection.trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    countMap.set(key, (countMap.get(key) || 0) + 1);
+  }
+  return sections.map((name) => ({
+    name,
+    count: countMap.get(name.trim().toLowerCase()) || 0,
+  }));
+}
+
+/**
+ * Counts Published products per Level 3 Sub-Category within a given category
+ * and optional Level 2 Fashion Section.
+ */
+export function getSubCategoryCountsForSection(
+  products: Product[],
+  category: string,
+  fashionSection: string,
+  allowedSubCategories: string[]
+): SubCategoryCount[] {
+  const normSection = fashionSection.trim().toLowerCase();
+  const scoped = filterPublishedByCategory(products, category).filter((p) => {
+    if (!normSection || normSection === "all") return true;
+    return p.fashionSection.trim().toLowerCase() === normSection;
+  });
+
+  const countMap = new Map<string, number>();
+  const casingFromProducts = new Map<string, string>();
+  for (const product of scoped) {
+    const clean = product.subCategory.trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    countMap.set(key, (countMap.get(key) || 0) + 1);
+    if (!casingFromProducts.has(key)) {
+      casingFromProducts.set(key, clean);
+    }
+  }
+
+  if (allowedSubCategories.length > 0) {
+    return allowedSubCategories.map((name) => ({
+      name,
+      count: countMap.get(name.trim().toLowerCase()) || 0,
+    }));
+  }
+
+  return Array.from(casingFromProducts.entries()).map(([key, name]) => ({
+    name,
+    count: countMap.get(key) || 0,
+  }));
+}
+
+/**
+ * Builds distinct attribute chips (e.g., Sleeve Type, Fit Type, Brand, Concentration, Gender)
+ * with Published product counts for the given category scope.
+ */
+export function getDistinctAttributeCounts(
+  products: Product[],
+  category: string,
+  getter: (product: Product) => string,
+  fashionSection?: string
+): SubCategoryCount[] {
+  const normSection = (fashionSection ?? "").trim().toLowerCase();
+  const scoped = filterPublishedByCategory(products, category).filter((p) => {
+    if (!normSection || normSection === "all") return true;
+    return p.fashionSection.trim().toLowerCase() === normSection;
+  });
+  const countMap = new Map<string, number>();
+  const labelMap = new Map<string, string>();
+
+  for (const product of scoped) {
+    const clean = getter(product).trim();
+    if (!clean) continue;
+    const lower = clean.toLowerCase();
+    if (lower === "n/a" || lower === "none") continue;
+    countMap.set(lower, (countMap.get(lower) || 0) + 1);
+    if (!labelMap.has(lower)) labelMap.set(lower, clean);
+  }
+
+  return Array.from(labelMap.entries())
+    .map(([key, name]) => ({ name, count: countMap.get(key) || 0 }))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+}
+
+/**
+ * Scans Published Perfume products for common fragrance keywords (e.g., Oud, Amber, Musk)
+ * across Fragrance Notes / Scent, Product Name, and Description.
+ */
+export function getPerfumeKeywordChips(products: Product[]): SubCategoryCount[] {
+  const perfumes = filterPublishedByCategory(products, "Perfume");
+  const results: SubCategoryCount[] = [];
+
+  for (const keyword of KNOWN_PERFUME_KEYWORDS) {
+    const kwLower = keyword.toLowerCase();
+    let count = 0;
+    for (const product of perfumes) {
+      const text = [
+        product.fragranceNotes,
+        product.name,
+        product.rawName,
+        product.description,
+      ]
+        .join(" ")
+        .toLowerCase();
+      if (text.includes(kwLower)) count += 1;
+    }
+    if (count > 0) {
+      results.push({ name: keyword, count });
+    }
+  }
+
+  return results.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
 }
 
 export function calculateCartTotals(items: CartItem[]): {
@@ -415,12 +836,41 @@ export function validateIndianPhone(phone: string): boolean {
   return /^[6-9]\d{9}$/.test(local);
 }
 
+export function getCartLineKey(item: Pick<CartItem, "product" | "selectedOption" | "selectedSize" | "selectedColor">): string {
+  const sizePart = (item.selectedSize ?? item.selectedOption ?? "").trim().toLowerCase();
+  const colorPart = (item.selectedColor ?? "").trim().toLowerCase();
+  return `${item.product.id}__${sizePart}__${colorPart}`;
+}
+
+export function formatCartItemVariant(
+  item: Pick<CartItem, "selectedOption" | "selectedSize" | "selectedColor">
+): string {
+  const size = (item.selectedSize ?? "").trim();
+  const color = (item.selectedColor ?? "").trim();
+  if (size && color) return `${color} / ${size}`;
+  if (color) return color;
+  if (size) return size;
+  return (item.selectedOption ?? "").trim();
+}
+
+export interface WhatsAppOrderExtras {
+  deliveryCharge?: number;
+  paymentMethod?: string;
+  grandTotal?: number;
+  supportWhatsApp?: string;
+}
+
 export function buildWhatsAppOrderUrl(
   items: CartItem[],
   customer?: Partial<CustomerDetails>,
-  orderId?: string
+  orderId?: string,
+  extras?: WhatsAppOrderExtras
 ): string {
   const totals = calculateCartTotals(items);
+  const deliveryCharge = extras?.deliveryCharge ?? 0;
+  const grandTotal = extras?.grandTotal ?? totals.subtotal + deliveryCharge;
+  const waNumber = (extras?.supportWhatsApp || CONFIG.WHATSAPP_NUMBER).replace(/\D/g, "") || CONFIG.WHATSAPP_NUMBER;
+
   const lines: string[] = [
     `New Order - ${CONFIG.STORE_NAME}`,
     `Order ID: ${orderId || "N/A"}`,
@@ -430,38 +880,58 @@ export function buildWhatsAppOrderUrl(
   if (items.length === 1) {
     const item = items[0];
     const unit = item.product.effectivePrice;
+    const variant = formatCartItemVariant(item);
     lines.push(
       `Product: ${item.product.name} (${item.product.id})`,
-      `Option/Size: ${item.selectedOption?.trim() || "N/A"}`,
+      ...(item.selectedSize ? [`Size: ${item.selectedSize}`] : []),
+      ...(item.selectedColor ? [`Color: ${item.selectedColor}`] : []),
+      ...(!item.selectedSize && !item.selectedColor
+        ? [`Option/Size: ${variant || "N/A"}`]
+        : []),
       `Quantity: ${item.quantity}`,
-      `Price: ${unit !== null ? `${formatINR(unit)} x${item.quantity}` : "—"}`,
-      `Total Amount: ${formatINR(totals.total)}`
+      `Price: ${unit !== null ? `${formatINR(unit)} x${item.quantity}` : "—"}`
     );
   } else {
     items.forEach((item, index) => {
       const unit = item.product.effectivePrice;
+      const variant = formatCartItemVariant(item);
       lines.push(
         `Product ${index + 1}: ${item.product.name} (${item.product.id})`,
-        `Option/Size: ${item.selectedOption?.trim() || "N/A"}`,
+        ...(item.selectedSize ? [`Size: ${item.selectedSize}`] : []),
+        ...(item.selectedColor ? [`Color: ${item.selectedColor}`] : []),
+        ...(!item.selectedSize && !item.selectedColor
+          ? [`Option/Size: ${variant || "N/A"}`]
+          : []),
         `Quantity: ${item.quantity}`,
         `Price: ${unit !== null ? `${formatINR(unit)} x${item.quantity}` : "—"}`,
         ""
       );
     });
-    lines.push(`Total Amount: ${formatINR(totals.total)}`);
   }
 
   lines.push(
     "",
+    `Items Subtotal: ${formatINR(totals.subtotal)}`,
+    `Delivery Charge: ${deliveryCharge === 0 ? "FREE" : formatINR(deliveryCharge)}`,
+    `Payment Method: ${extras?.paymentMethod || "COD"}`,
+    `Grand Total: ${formatINR(grandTotal)}`,
+    "",
     "Customer Details:",
     `Name: ${customer?.name?.trim() || "N/A"}`,
     `Phone: ${customer?.phone?.trim() || "N/A"}`,
+    ...(customer?.alternatePhone?.trim()
+      ? [`Alt Phone: ${customer.alternatePhone.trim()}`]
+      : []),
     `Email: ${customer?.email?.trim() || "N/A"}`,
-    `Address: ${customer?.address?.trim() || "N/A"}`
+    `Address: ${customer?.address?.trim() || "N/A"}`,
+    ...(customer?.pinCode?.trim() ? [`PIN Code: ${customer.pinCode.trim()}`] : []),
+    ...(customer?.landmark?.trim() ? [`Landmark: ${customer.landmark.trim()}`] : []),
+    ...(customer?.addressType?.trim() ? [`Address Type: ${customer.addressType.trim()}`] : []),
+    ...(customer?.deliveryNote?.trim() ? [`Delivery Note: ${customer.deliveryNote.trim()}`] : [])
   );
 
   const text = encodeURIComponent(lines.join("\n"));
-  return `https://wa.me/${CONFIG.WHATSAPP_NUMBER}?text=${text}`;
+  return `https://wa.me/${waNumber}?text=${text}`;
 }
 
 export function buildWhatsAppProductUrl(

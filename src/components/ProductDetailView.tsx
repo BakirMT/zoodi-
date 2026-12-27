@@ -1,28 +1,42 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertCircle,
   Check,
   ChevronLeft,
   ChevronRight,
   Heart,
   Share2,
 } from "lucide-react";
-import type { Product } from "../types";
-import { formatINR } from "../utils/productUtils";
+import type { Product, StorefrontSettings } from "../types";
+import {
+  getColorImageUrl,
+  isColorOutOfStock,
+  resolveColorSwatch,
+} from "../utils/colorUtils";
+import { formatINR, isProductAvailable } from "../utils/productUtils";
 import { ProductVisual } from "./ProductVisual";
 import { WhatsAppIcon } from "./WhatsAppIcon";
 
+export interface SelectedVariant {
+  selectedOption?: string;
+  selectedSize?: string;
+  selectedColor?: string;
+}
+
 interface ProductDetailViewProps {
   product: Product;
+  settings?: StorefrontSettings;
   isFavorite: boolean;
   onClose: () => void;
   onToggleFavorite: (productId: string) => void;
-  onAddToCart: (product: Product, selectedOption?: string) => void;
-  onBuyNow: (product: Product, selectedOption?: string) => void;
+  onAddToCart: (product: Product, variant?: SelectedVariant) => void;
+  onBuyNow: (product: Product, variant?: SelectedVariant) => void;
   onShare: (product: Product) => void;
 }
 
 export function ProductDetailView({
   product,
+  settings,
   isFavorite,
   onClose,
   onToggleFavorite,
@@ -30,15 +44,30 @@ export function ProductDetailView({
   onBuyNow,
   onShare,
 }: ProductDetailViewProps) {
-  const [activeIndex, setActiveIndex] = useState(0);
-  const [selectedOption, setSelectedOption] = useState<string | undefined>(
-    product.sizes[0]
+  const available = isProductAvailable(product);
+  const hasMultipleSizes = product.sizes.length > 1;
+  const hasMultipleColors = product.colors.length > 1;
+
+  const [selectedSize, setSelectedSize] = useState<string | undefined>(() =>
+    product.sizes.length === 1 ? product.sizes[0] : undefined
   );
+  const [selectedColor, setSelectedColor] = useState<string | undefined>(() => {
+    if (product.colors.length === 1) return product.colors[0];
+    return undefined;
+  });
+  const [variantError, setVariantError] = useState("");
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [overridePhotoUrl, setOverridePhotoUrl] = useState<string>("");
   const touchStartX = useRef<number | null>(null);
 
   useEffect(() => {
     setActiveIndex(0);
-    setSelectedOption(product.sizes[0]);
+    setOverridePhotoUrl("");
+    setVariantError("");
+    setSelectedSize(product.sizes.length === 1 ? product.sizes[0] : undefined);
+    setSelectedColor(
+      product.colors.length === 1 ? product.colors[0] : undefined
+    );
   }, [product]);
 
   useEffect(() => {
@@ -49,20 +78,105 @@ export function ProductDetailView({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onClose]);
 
-  const galleryItems = product.images.length > 0 ? product.images : [""];
+  const galleryItems = useMemo(() => {
+    const base = product.images.length > 0 ? [...product.images] : [""];
+    return base;
+  }, [product.images]);
+
+  const activePhotoUrl = overridePhotoUrl || galleryItems[activeIndex] || "";
   const hasMultiple = galleryItems.length > 1;
   const hasDiscount =
     product.price !== null &&
     product.effectivePrice !== null &&
     product.effectivePrice < product.price;
 
+  const selectedColorOutOfStock = isColorOutOfStock(
+    product.outOfStockColors,
+    selectedColor
+  );
+
+  const handleSelectColor = (color: string) => {
+    setSelectedColor(color);
+    setVariantError("");
+    const mappedUrl = getColorImageUrl(product.colorImages, color);
+    if (mappedUrl) {
+      const existingIdx = galleryItems.findIndex((u) => u === mappedUrl);
+      if (existingIdx >= 0) {
+        setOverridePhotoUrl("");
+        setActiveIndex(existingIdx);
+      } else {
+        setOverridePhotoUrl(mappedUrl);
+      }
+    } else {
+      setOverridePhotoUrl("");
+    }
+  };
+
+  const handleSelectSize = (size: string) => {
+    setSelectedSize(size);
+    setVariantError("");
+  };
+
+  const validateAndBuildVariant = (): SelectedVariant | null => {
+    if (!available) return null;
+
+    if (selectedColor && selectedColorOutOfStock) {
+      setVariantError(`Out of stock in ${selectedColor}. Please choose another color.`);
+      return null;
+    }
+
+    const needsSize = hasMultipleSizes && !selectedSize;
+    const needsColor = hasMultipleColors && !selectedColor;
+
+    if (needsSize && needsColor) {
+      setVariantError("Please select a size and color.");
+      return null;
+    }
+    if (needsSize) {
+      setVariantError("Please select a size.");
+      return null;
+    }
+    if (needsColor) {
+      setVariantError("Please select a color.");
+      return null;
+    }
+
+    const sizeVal = selectedSize ?? product.sizes[0];
+    const colorVal = selectedColor ?? product.colors[0];
+    const combinedOption =
+      colorVal && sizeVal
+        ? `${colorVal} / ${sizeVal}`
+        : colorVal || sizeVal || undefined;
+
+    setVariantError("");
+    return {
+      selectedOption: combinedOption,
+      selectedSize: sizeVal,
+      selectedColor: colorVal,
+    };
+  };
+
+  const handleAddClick = () => {
+    const variant = validateAndBuildVariant();
+    if (!variant) return;
+    onAddToCart(product, variant);
+  };
+
+  const handleBuyClick = () => {
+    const variant = validateAndBuildVariant();
+    if (!variant) return;
+    onBuyNow(product, variant);
+  };
+
   const goPrev = () => {
+    setOverridePhotoUrl("");
     setActiveIndex((prev) =>
       prev === 0 ? galleryItems.length - 1 : prev - 1
     );
   };
 
   const goNext = () => {
+    setOverridePhotoUrl("");
     setActiveIndex((prev) =>
       prev === galleryItems.length - 1 ? 0 : prev + 1
     );
@@ -81,6 +195,8 @@ export function ProductDetailView({
     touchStartX.current = null;
   };
 
+  const actionDisabled = !available || selectedColorOutOfStock;
+
   return (
     <div
       role="dialog"
@@ -88,7 +204,6 @@ export function ProductDetailView({
       aria-label={`${product.name} product details`}
       className="fixed inset-0 z-50 bg-white md:bg-[#132238]/55 md:backdrop-blur-xs flex flex-col md:items-center md:justify-center md:p-6 overflow-hidden"
     >
-      {/* Backdrop click closes on desktop */}
       <div
         className="hidden md:block fixed inset-0"
         onClick={onClose}
@@ -147,10 +262,20 @@ export function ProductDetailView({
               >
                 <ProductVisual
                   product={product}
-                  imageUrl={galleryItems[activeIndex]}
-                  alt={`${product.name} view ${activeIndex + 1}`}
+                  imageUrl={activePhotoUrl}
+                  alt={
+                    selectedColor
+                      ? `${product.name} - ${selectedColor}`
+                      : `${product.name} view ${activeIndex + 1}`
+                  }
                   className="w-full h-full"
                 />
+
+                {!available && (
+                  <div className="absolute top-3 left-3 px-3 py-1 rounded-lg bg-[#E11D5A] text-white text-xs font-bold shadow-sm">
+                    Out of Stock
+                  </div>
+                )}
 
                 {hasMultiple && (
                   <>
@@ -173,13 +298,16 @@ export function ProductDetailView({
                   </>
                 )}
 
-                {hasMultiple && (
+                {hasMultiple && !overridePhotoUrl && (
                   <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-1.5 bg-[#132238]/60 backdrop-blur-sm px-2.5 py-1 rounded-full">
                     {galleryItems.map((_, idx) => (
                       <button
                         key={idx}
                         type="button"
-                        onClick={() => setActiveIndex(idx)}
+                        onClick={() => {
+                          setOverridePhotoUrl("");
+                          setActiveIndex(idx);
+                        }}
                         aria-label={`View image ${idx + 1}`}
                         className={`h-1.5 rounded-full transition-all cursor-pointer ${
                           idx === activeIndex ? "w-5 bg-white" : "w-1.5 bg-white/50"
@@ -197,10 +325,13 @@ export function ProductDetailView({
                     <button
                       key={`${imgUrl}-${idx}`}
                       type="button"
-                      onClick={() => setActiveIndex(idx)}
+                      onClick={() => {
+                        setOverridePhotoUrl("");
+                        setActiveIndex(idx);
+                      }}
                       aria-label={`Select thumbnail ${idx + 1}`}
                       className={`w-14 h-14 sm:w-16 sm:h-16 rounded-xl overflow-hidden border-2 shrink-0 transition cursor-pointer ${
-                        idx === activeIndex
+                        !overridePhotoUrl && idx === activeIndex
                           ? "border-[#132238] shadow-sm"
                           : "border-[#E2E8F0] opacity-70 hover:opacity-100"
                       }`}
@@ -262,13 +393,16 @@ export function ProductDetailView({
                     </>
                   )}
 
-                  {product.inStock ? (
+                  {available ? (
                     <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#E6F6F6] text-[#007F82] text-xs font-semibold">
                       <Check className="w-3.5 h-3.5 stroke-[2.5]" aria-hidden="true" />
                       In Stock
                     </span>
                   ) : (
-                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-rose-50 text-[#E11D5A] text-xs font-semibold">
+                    <span
+                      data-testid="pdp-out-of-stock-badge"
+                      className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-rose-50 text-[#E11D5A] text-xs font-semibold border border-rose-200"
+                    >
                       Out of Stock
                     </span>
                   )}
@@ -281,27 +415,121 @@ export function ProductDetailView({
                 </p>
               )}
 
+              {/* Visual Color Swatches */}
+              {product.colors.length > 0 && (
+                <div className="space-y-2.5" data-testid="pdp-color-section">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                      Color:{" "}
+                      <span className="normal-case text-[#132238] font-bold">
+                        {selectedColor || "Select a color"}
+                      </span>
+                    </span>
+                    {selectedColorOutOfStock && (
+                      <span
+                        data-testid="color-oos-label"
+                        className="text-xs font-semibold text-[#E11D5A]"
+                      >
+                        Out of stock in {selectedColor}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    {product.colors.map((color) => {
+                      const active = selectedColor === color;
+                      const outOfStock = isColorOutOfStock(
+                        product.outOfStockColors,
+                        color
+                      );
+                      const swatch = resolveColorSwatch(
+                        color,
+                        settings?.color_palette
+                      );
+
+                      if (!swatch) {
+                        return (
+                          <button
+                            key={color}
+                            type="button"
+                            onClick={() => handleSelectColor(color)}
+                            data-testid={`color-swatch-${color.toLowerCase().replace(/\s+/g, "-")}`}
+                            aria-pressed={active}
+                            aria-label={`${color}${outOfStock ? " (Out of stock)" : ""}`}
+                            className={`relative h-9 px-3 rounded-full border text-xs font-semibold transition cursor-pointer ${
+                              active
+                                ? "bg-[#132238] text-white border-[#132238] ring-2 ring-[#009B9E]/40"
+                                : "bg-white text-[#132238] border-[#CBD5E1] hover:border-[#009B9E]"
+                            } ${outOfStock ? "opacity-45 line-through" : ""}`}
+                          >
+                            {color}
+                          </button>
+                        );
+                      }
+
+                      return (
+                        <button
+                          key={color}
+                          type="button"
+                          onClick={() => handleSelectColor(color)}
+                          title={
+                            outOfStock ? `${color} — Out of stock` : color
+                          }
+                          data-testid={`color-swatch-${color.toLowerCase().replace(/\s+/g, "-")}`}
+                          aria-pressed={active}
+                          aria-label={`${color}${outOfStock ? " (Out of stock)" : ""}`}
+                          className={`relative w-9 h-9 rounded-full flex items-center justify-center transition cursor-pointer ${
+                            active
+                              ? "ring-2 ring-[#132238] ring-offset-2"
+                              : "hover:scale-105"
+                          } ${outOfStock ? "opacity-45" : ""}`}
+                        >
+                          <span
+                            className={`w-full h-full rounded-full border ${
+                              swatch.isLight
+                                ? "border-slate-300"
+                                : "border-black/15"
+                            }`}
+                            style={{ background: swatch.cssValue }}
+                          />
+                          {outOfStock && (
+                            <span
+                              aria-hidden="true"
+                              className="absolute inset-0 flex items-center justify-center pointer-events-none"
+                            >
+                              <span className="block w-[115%] h-[2px] bg-[#E11D5A] -rotate-45 rounded-full shadow-xs" />
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {/* Option / Size Selector */}
               {product.sizes.length > 0 && (
-                <div className="space-y-2">
+                <div className="space-y-2" data-testid="pdp-size-section">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                      Select Option
+                      Select Size / Option
                     </span>
-                    {selectedOption && (
+                    {selectedSize && (
                       <span className="text-xs font-semibold text-[#009B9E]">
-                        {selectedOption}
+                        {selectedSize}
                       </span>
                     )}
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {product.sizes.map((size) => {
-                      const active = selectedOption === size;
+                      const active = selectedSize === size;
                       return (
                         <button
                           key={size}
                           type="button"
-                          onClick={() => setSelectedOption(size)}
+                          onClick={() => handleSelectSize(size)}
+                          data-testid={`size-option-${size.toLowerCase().replace(/\s+/g, "-")}`}
+                          aria-pressed={active}
                           className={`min-w-[44px] h-10 px-3.5 rounded-xl text-sm font-semibold border transition cursor-pointer ${
                             active
                               ? "bg-[#132238] text-white border-[#132238]"
@@ -316,20 +544,38 @@ export function ProductDetailView({
                 </div>
               )}
 
-              {/* Desktop inline actions kept above Specifications so primary CTAs are always immediately visible */}
+              {/* Inline variant lock warning */}
+              {variantError && (
+                <p
+                  role="alert"
+                  data-testid="variant-error"
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#E11D5A] bg-rose-50 border border-rose-200 rounded-xl px-3 py-2 w-full"
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>{variantError}</span>
+                </p>
+              )}
+
+              {/* Desktop inline actions */}
               <div className="hidden md:grid grid-cols-2 gap-3 pt-1">
                 <button
                   type="button"
-                  disabled={!product.inStock}
-                  onClick={() => onAddToCart(product, selectedOption)}
+                  data-testid="pdp-add-to-cart"
+                  disabled={actionDisabled}
+                  onClick={handleAddClick}
                   className="h-12 rounded-xl bg-[#132238] hover:bg-[#1C3150] disabled:opacity-50 text-white text-sm font-bold transition active:scale-[0.98] cursor-pointer disabled:cursor-not-allowed"
                 >
-                  Add to Cart
+                  {!available
+                    ? "Out of Stock"
+                    : selectedColorOutOfStock
+                      ? "Unavailable"
+                      : "Add to Cart"}
                 </button>
                 <button
                   type="button"
-                  disabled={!product.inStock}
-                  onClick={() => onBuyNow(product, selectedOption)}
+                  data-testid="pdp-buy-now"
+                  disabled={actionDisabled}
+                  onClick={handleBuyClick}
                   className="h-12 rounded-xl bg-[#009B9E] hover:bg-[#007F82] disabled:opacity-50 text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition active:scale-[0.98] cursor-pointer disabled:cursor-not-allowed"
                 >
                   <WhatsAppIcon className="w-4 h-4" />
@@ -368,16 +614,16 @@ export function ProductDetailView({
         <div className="md:hidden shrink-0 px-4 py-3 pb-safe bg-white border-t border-[#E2E8F0] grid grid-cols-2 gap-2.5">
           <button
             type="button"
-            disabled={!product.inStock}
-            onClick={() => onAddToCart(product, selectedOption)}
-            className="h-12 rounded-xl bg-[#132238] hover:bg-[#1C3150] disabled:bg-slate-200 disabled:text-slate-400 text-white text-sm font-bold transition active:scale-[0.98] cursor-pointer"
+            disabled={actionDisabled}
+            onClick={handleAddClick}
+            className="h-12 rounded-xl bg-[#132238] hover:bg-[#1C3150] disabled:bg-slate-200 disabled:text-slate-400 text-white text-sm font-bold transition active:scale-[0.98] cursor-pointer disabled:cursor-not-allowed"
           >
-            Add to Cart
+            {!available ? "Out of Stock" : "Add to Cart"}
           </button>
           <button
             type="button"
-            disabled={!product.inStock}
-            onClick={() => onBuyNow(product, selectedOption)}
+            disabled={actionDisabled}
+            onClick={handleBuyClick}
             className="h-12 rounded-xl bg-[#009B9E] hover:bg-[#007F82] disabled:bg-slate-200 disabled:text-slate-400 text-white text-sm font-bold inline-flex items-center justify-center gap-1.5 transition active:scale-[0.98] cursor-pointer disabled:cursor-not-allowed"
           >
             <WhatsAppIcon className="w-4 h-4" />
