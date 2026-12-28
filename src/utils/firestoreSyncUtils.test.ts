@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import type { CouponCode, Product } from "../types";
 import {
   GUEST_STORAGE_KEYS,
+  LEGACY_UNSCOPED_STORAGE_KEYS,
   buildFirestoreCartItemKey,
+  cleanupLegacyUnscopedStorage,
   fromFirestoreAddressDoc,
   fromFirestoreCartDoc,
   mergeCouponsWithFallback,
@@ -63,15 +65,27 @@ describe("firestoreSyncUtils", () => {
     });
   });
 
-  it("builds cart item keys strictly as productId_size_color with na fallback", () => {
+  it("removes all legacy unscoped storage keys via cleanupLegacyUnscopedStorage", () => {
+    const removed: string[] = [];
+    const fakeStorage = {
+      removeItem: (key: string) => {
+        removed.push(key);
+      },
+    };
+    const result = cleanupLegacyUnscopedStorage(fakeStorage);
+    assert.deepEqual(result, [...LEGACY_UNSCOPED_STORAGE_KEYS]);
+    assert.deepEqual(removed, [...LEGACY_UNSCOPED_STORAGE_KEYS]);
+  });
+
+  it("builds cart item keys strictly as productId_size_color sanitized with underscores", () => {
     assert.equal(
       buildFirestoreCartItemKey("Z-101", "XL", "Black"),
-      "Z-101_xl_black"
+      "Z-101_XL_Black"
     );
     assert.equal(buildFirestoreCartItemKey("Z-101", "", ""), "Z-101_na_na");
     assert.equal(
       buildFirestoreCartItemKey("Z/102", "M", "Navy Blue"),
-      "Z-102_m_navy-blue"
+      "Z_102_M_Navy_Blue"
     );
   });
 

@@ -95,6 +95,7 @@ import {
   GUEST_STORAGE_KEYS,
   buildFirestoreCartItemKey,
   buildFirestoreOrderItems,
+  cleanupLegacyUnscopedStorage,
   fromFirestoreCartDoc,
   getCartDocKeyFromItem,
   mergeCouponsWithFallback,
@@ -302,8 +303,9 @@ export default function App() {
     }, 3000);
   }, []);
 
-  // Initialize OneSignal Web Push SDK safely once (no-op if VITE_ONESIGNAL_APP_ID is unset)
+  // Clean up legacy unscoped localStorage keys once on app boot and init OneSignal safely
   useEffect(() => {
+    cleanupLegacyUnscopedStorage();
     initOneSignalOnce();
   }, []);
 

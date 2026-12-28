@@ -25,12 +25,37 @@ export const GUEST_STORAGE_KEYS = {
   orderIds: "zoodi_guest_order_ids_v1",
 } as const;
 
-function sanitizeDocIdSegment(raw: string): string {
-  return raw
-    .trim()
-    .replace(/[/\\#?[\]]+/g, "-")
-    .replace(/\s+/g, "-")
-    .toLowerCase();
+export const LEGACY_UNSCOPED_STORAGE_KEYS = [
+  "cart",
+  "zoodi_cart",
+  "wishlist",
+  "zoodi_wishlist",
+  "address",
+  "zoodi_addresses",
+  "profile",
+  "orders",
+] as const;
+
+export function cleanupLegacyUnscopedStorage(
+  storage?: Pick<Storage, "removeItem"> | null
+): string[] {
+  const target =
+    storage !== undefined
+      ? storage
+      : typeof window !== "undefined"
+        ? window.localStorage
+        : null;
+  if (!target) return [];
+  const removed: string[] = [];
+  for (const key of LEGACY_UNSCOPED_STORAGE_KEYS) {
+    try {
+      target.removeItem(key);
+      removed.push(key);
+    } catch {
+      // Ignore storage access errors in restricted environments
+    }
+  }
+  return removed;
 }
 
 export function sanitizeCouponDocId(code: string): string {
@@ -42,17 +67,17 @@ export function sanitizeCouponDocId(code: string): string {
 
 /**
  * Exact Firestore cart item key:
- * `${productId}_${size || "na"}_${color || "na"}`
+ * `${productId}_${size || "na"}_${color || "na"}`.replace(/[^a-zA-Z0-9_-]/g, "_")
  */
 export function buildFirestoreCartItemKey(
   productId: string,
   size?: string,
   color?: string
 ): string {
-  const pid = productId.trim().replace(/[/\\]+/g, "-");
-  const sizePart = sanitizeDocIdSegment(size ?? "") || "na";
-  const colorPart = sanitizeDocIdSegment(color ?? "") || "na";
-  return `${pid}_${sizePart}_${colorPart}`;
+  const pid = productId.trim();
+  const sizePart = (size ?? "").trim() || "na";
+  const colorPart = (color ?? "").trim() || "na";
+  return `${pid}_${sizePart}_${colorPart}`.replace(/[^a-zA-Z0-9_-]/g, "_");
 }
 
 export function getCartDocKeyFromItem(
