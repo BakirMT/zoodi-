@@ -13,10 +13,12 @@ import {
   Loader2,
   LogOut,
   RefreshCw,
+  ShieldCheck,
   ShoppingBag,
   Truck,
   User as UserIcon,
 } from "lucide-react";
+import { isAdminUser } from "../config";
 import { auth, googleProvider } from "../firebase";
 import { fetchOrders } from "../services/api";
 import type {
@@ -53,6 +55,7 @@ interface ProfileViewProps {
   onSetDefaultAddress: (id: string) => Promise<void>;
   onOpenProduct: (product: Product) => void;
   onAddToCart: (product: Product) => void;
+  onOpenAdmin?: () => void;
   onNotify: (type: "success" | "error" | "info", text: string) => void;
 }
 
@@ -83,6 +86,7 @@ export function ProfileView({
   onSetDefaultAddress,
   onOpenProduct,
   onAddToCart,
+  onOpenAdmin,
   onNotify,
 }: ProfileViewProps) {
   const [authMode, setAuthMode] = useState<AuthMode>("signin");
@@ -436,14 +440,27 @@ export function ProfileView({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => void handleSignOut()}
-          className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl border border-[#E2E8F0] bg-white hover:bg-rose-50 hover:border-rose-200 hover:text-[#E11D5A] text-xs font-semibold text-[#132238] transition cursor-pointer shrink-0"
-        >
-          <LogOut className="w-4 h-4" />
-          <span>Sign Out</span>
-        </button>
+        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          {isAdminUser(user) && onOpenAdmin && (
+            <button
+              type="button"
+              data-testid="profile-admin-panel-btn"
+              onClick={onOpenAdmin}
+              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-[#132238] hover:bg-[#1C3150] text-white text-xs font-semibold transition cursor-pointer shrink-0 shadow-xs"
+            >
+              <ShieldCheck className="w-4 h-4 text-[#2DD4BF]" aria-hidden="true" />
+              <span>Admin Panel</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void handleSignOut()}
+            className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl border border-[#E2E8F0] bg-white hover:bg-rose-50 hover:border-rose-200 hover:text-[#E11D5A] text-xs font-semibold text-[#132238] transition cursor-pointer shrink-0"
+          >
+            <LogOut className="w-4 h-4" />
+            <span>Sign Out</span>
+          </button>
+        </div>
       </div>
 
       <InstallAppCard />

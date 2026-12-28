@@ -1321,6 +1321,7 @@ export default function App() {
             onSetDefaultAddress={handleSetDefaultAddress}
             onOpenProduct={(p) => setSelectedProduct(p)}
             onAddToCart={(p) => handleAddToCart(p)}
+            onOpenAdmin={() => handleNavigate("admin")}
             onNotify={showToast}
           />
         )}

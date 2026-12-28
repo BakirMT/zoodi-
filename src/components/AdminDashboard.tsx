@@ -12,7 +12,7 @@ import {
   ShieldAlert,
   ShoppingBag,
 } from "lucide-react";
-import { CONFIG, isAuthorizedAdminEmail } from "../config";
+import { CONFIG, isAdminUser } from "../config";
 import { auth, googleProvider } from "../firebase";
 import { fetchAdminProducts, fetchOrders } from "../services/api";
 import type {
@@ -125,7 +125,7 @@ export function AdminDashboard({
     }
   }, []);
 
-  const isEmailAuthorized = isAuthorizedAdminEmail(user?.email);
+  const isEmailAuthorized = isAdminUser(user);
 
   useEffect(() => {
     if (unlocked && isEmailAuthorized) {

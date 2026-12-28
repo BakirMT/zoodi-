@@ -29,24 +29,27 @@ export const CATEGORIES = [
 
 export type StoreCategory = (typeof CATEGORIES)[number];
 
-const DEFAULT_ADMIN_EMAILS = ["bakirmannarkkad170@gmail.com"];
-
-export function getAdminEmails(): string[] {
+export const getAdminEmails = (rawEnv?: string): string[] => {
   const envRaw =
-    typeof import.meta !== "undefined" && import.meta.env
-      ? String(import.meta.env.VITE_ADMIN_EMAILS ?? "")
-      : "";
-  const parsed = envRaw
-    .split(",")
-    .map((email) => email.trim().toLowerCase())
-    .filter(Boolean);
-  if (parsed.length > 0) return Array.from(new Set(parsed));
-  return DEFAULT_ADMIN_EMAILS;
-}
+    rawEnv !== undefined
+      ? rawEnv
+      : typeof import.meta !== "undefined" && import.meta.env
+        ? String(import.meta.env.VITE_ADMIN_EMAILS || "")
+        : "";
+  return Array.from(
+    new Set(
+      envRaw
+        .split(",")
+        .map((e) => e.trim().toLowerCase())
+        .filter(Boolean)
+    )
+  );
+};
 
-export function isAuthorizedAdminEmail(email?: string | null): boolean {
-  const cleaned = (email ?? "").trim().toLowerCase();
-  if (!cleaned) return false;
-  return getAdminEmails().includes(cleaned);
-}
-
+export const isAdminUser = (
+  user: { email?: string | null; emailVerified?: boolean } | null,
+  rawEnv?: string
+): boolean => {
+  if (!user?.email || !user.emailVerified) return false;
+  return getAdminEmails(rawEnv).includes(user.email.trim().toLowerCase());
+};
