@@ -12,6 +12,11 @@ import {
   X,
 } from "lucide-react";
 import { updateProductEvent } from "../../services/api";
+import {
+  deleteCouponFromFirestore,
+  saveCouponToFirestore,
+  toggleCouponActiveInFirestore,
+} from "../../services/userFirestore";
 import type {
   CouponCode,
   EventOffer,
@@ -31,6 +36,7 @@ import { formatINR } from "../../utils/productUtils";
 interface AdminEventsTabProps {
   products: Product[];
   settings: StorefrontSettings;
+  coupons?: CouponCode[];
   onSaveSettings: (updates: Partial<StorefrontSettings>) => Promise<void>;
   onPatchProductLocal: (productId: string, patch: Partial<Product>) => void;
   onProductsChanged: () => Promise<void>;
@@ -40,6 +46,7 @@ interface AdminEventsTabProps {
 export function AdminEventsTab({
   products,
   settings,
+  coupons: couponsProp,
   onSaveSettings,
   onPatchProductLocal,
   onProductsChanged,
@@ -49,10 +56,11 @@ export function AdminEventsTab({
     () => parseEventsData(settings.EVENTS_DATA),
     [settings.EVENTS_DATA]
   );
-  const coupons = useMemo(
+  const sheetCoupons = useMemo(
     () => parseCouponsData(settings.COUPONS_DATA),
     [settings.COUPONS_DATA]
   );
+  const coupons = couponsProp ?? sheetCoupons;
 
   // Event create/edit form state
   const [editingEventId, setEditingEventId] = useState<string | null>(null);
@@ -81,11 +89,16 @@ export function AdminEventsTab({
   const [deletingEventId, setDeletingEventId] = useState<string | null>(null);
 
   // Coupon form state
+  const [editingCouponCode, setEditingCouponCode] = useState<string | null>(
+    null
+  );
   const [couponCode, setCouponCode] = useState("");
   const [couponType, setCouponType] = useState<"percent" | "flat">("percent");
   const [couponValue, setCouponValue] = useState("");
   const [couponMinOrder, setCouponMinOrder] = useState("0");
+  const [couponMaxUses, setCouponMaxUses] = useState("1");
   const [savingCoupon, setSavingCoupon] = useState(false);
+  const [busyCouponCode, setBusyCouponCode] = useState<string | null>(null);
 
   const activeEvent = useMemo(
     () =>
@@ -330,14 +343,35 @@ export function AdminEventsTab({
     }
   };
 
-  // Coupon handlers
+  // Coupon handlers (Firestore primary with legacy Sheet fallback support)
+  const resetCouponForm = () => {
+    setEditingCouponCode(null);
+    setCouponCode("");
+    setCouponType("percent");
+    setCouponValue("");
+    setCouponMinOrder("0");
+    setCouponMaxUses("1");
+  };
+
+  const handleEditCoupon = (c: CouponCode) => {
+    setEditingCouponCode(c.code);
+    setCouponCode(c.code);
+    setCouponType(c.discountType);
+    setCouponValue(String(c.value));
+    setCouponMinOrder(String(c.minOrder || 0));
+    setCouponMaxUses(
+      c.maxUsesPerUser !== undefined ? String(c.maxUsesPerUser) : "1"
+    );
+  };
+
   const handleAddCoupon = async (e: React.FormEvent) => {
     e.preventDefault();
-    const code = couponCode.trim().toUpperCase();
+    const code = couponCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, "");
     const val = Number(couponValue);
     const min = Math.max(0, Number(couponMinOrder) || 0);
+    const maxUses = Math.max(0, Math.floor(Number(couponMaxUses) || 0));
     if (!code) {
-      onNotify("error", "Enter a coupon code.");
+      onNotify("error", "Enter a valid coupon code (letters/numbers).");
       return;
     }
     if (!Number.isFinite(val) || val <= 0) {
@@ -348,17 +382,24 @@ export function AdminEventsTab({
       onNotify("error", "Percentage discount must be under 100%.");
       return;
     }
+    const existing = coupons.find((c) => c.code === code);
     setSavingCoupon(true);
     try {
-      const next: CouponCode[] = [
-        ...coupons.filter((c) => c.code !== code),
-        { code, discountType: couponType, value: val, minOrder: min, active: true },
-      ];
-      await onSaveSettings({ COUPONS_DATA: serializeCouponsData(next) });
-      setCouponCode("");
-      setCouponValue("");
-      setCouponMinOrder("0");
-      onNotify("success", `Saved coupon "${code}".`);
+      await saveCouponToFirestore({
+        code,
+        discountType: couponType,
+        value: val,
+        minOrder: min,
+        maxUsesPerUser: maxUses,
+        active: existing ? existing.active : true,
+      });
+      resetCouponForm();
+      onNotify(
+        "success",
+        editingCouponCode
+          ? `Updated coupon "${code}" in Firestore.`
+          : `Saved coupon "${code}" to Firestore.`
+      );
     } catch (err) {
       onNotify(
         "error",
@@ -369,30 +410,56 @@ export function AdminEventsTab({
     }
   };
 
-  const handleToggleCoupon = async (code: string) => {
+  const handleToggleCoupon = async (coupon: CouponCode) => {
+    setBusyCouponCode(coupon.code);
     try {
-      const next = coupons.map((c) =>
-        c.code === code ? { ...c, active: !c.active } : c
+      if (coupon.source === "sheet") {
+        await saveCouponToFirestore({
+          code: coupon.code,
+          discountType: coupon.discountType,
+          value: coupon.value,
+          minOrder: coupon.minOrder,
+          maxUsesPerUser: coupon.maxUsesPerUser ?? 1,
+          active: !coupon.active,
+        });
+      } else {
+        await toggleCouponActiveInFirestore(coupon.code, !coupon.active);
+      }
+      onNotify(
+        "info",
+        `Coupon "${coupon.code}" ${!coupon.active ? "enabled" : "disabled"}.`
       );
-      await onSaveSettings({ COUPONS_DATA: serializeCouponsData(next) });
     } catch (err) {
       onNotify(
         "error",
         err instanceof Error ? err.message : "Could not update coupon."
       );
+    } finally {
+      setBusyCouponCode(null);
     }
   };
 
-  const handleDeleteCoupon = async (code: string) => {
+  const handleDeleteCoupon = async (coupon: CouponCode) => {
+    setBusyCouponCode(coupon.code);
     try {
-      const next = coupons.filter((c) => c.code !== code);
-      await onSaveSettings({ COUPONS_DATA: serializeCouponsData(next) });
-      onNotify("info", `Deleted coupon "${code}".`);
+      if (coupon.source !== "sheet") {
+        await deleteCouponFromFirestore(coupon.code);
+      }
+      if (sheetCoupons.some((c) => c.code === coupon.code)) {
+        const nextSheet = sheetCoupons.filter((c) => c.code !== coupon.code);
+        await onSaveSettings({ COUPONS_DATA: serializeCouponsData(nextSheet) });
+      }
+      if (editingCouponCode === coupon.code) {
+        resetCouponForm();
+      }
+      onNotify("info", `Deleted coupon "${coupon.code}".`);
     } catch (err) {
       onNotify(
         "error",
         err instanceof Error ? err.message : "Could not delete coupon."
       );
+    } finally {
+      setBusyCouponCode(null);
     }
   };
 
@@ -772,18 +839,29 @@ export function AdminEventsTab({
         </div>
       )}
 
-      {/* 3. Promo / Coupon Codes Manager */}
+      {/* 3. Promo / Coupon Codes Manager (Cloud Firestore) */}
       <div className="bg-white rounded-2xl border border-[#E2E8F0] p-4 sm:p-5 space-y-4">
-        <div className="flex items-center gap-2">
-          <Ticket className="w-4.5 h-4.5 text-[#009B9E]" />
-          <h2 className="text-sm sm:text-base font-bold text-[#132238]">
-            Promo &amp; Coupon Codes
-          </h2>
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="flex items-center gap-2">
+            <Ticket className="w-4.5 h-4.5 text-[#009B9E]" />
+            <h2 className="text-sm sm:text-base font-bold text-[#132238]">
+              Promo &amp; Coupon Codes
+            </h2>
+          </div>
+          {editingCouponCode && (
+            <button
+              type="button"
+              onClick={resetCouponForm}
+              className="text-xs font-semibold text-slate-500 hover:text-[#132238] cursor-pointer"
+            >
+              Cancel edit
+            </button>
+          )}
         </div>
 
         <form
           onSubmit={handleAddCoupon}
-          className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 items-end"
+          className="grid grid-cols-2 sm:grid-cols-6 gap-2.5 items-end"
         >
           <div className="space-y-1 col-span-2 sm:col-span-1">
             <label className="text-xs font-semibold text-slate-600">Code</label>
@@ -791,9 +869,10 @@ export function AdminEventsTab({
               type="text"
               data-testid="coupon-code-input"
               value={couponCode}
+              disabled={Boolean(editingCouponCode)}
               onChange={(e) => setCouponCode(e.target.value.toUpperCase())}
               placeholder="ZOODI10"
-              className="w-full h-9 px-3 rounded-xl border border-[#CBD5E1] text-xs font-bold uppercase focus:outline-none focus:ring-2 focus:ring-[#009B9E]"
+              className="w-full h-9 px-3 rounded-xl border border-[#CBD5E1] text-xs font-bold uppercase disabled:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-[#009B9E]"
             />
           </div>
           <div className="space-y-1">
@@ -835,50 +914,94 @@ export function AdminEventsTab({
               className="w-full h-9 px-3 rounded-xl border border-[#CBD5E1] text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-[#009B9E]"
             />
           </div>
+          <div className="space-y-1">
+            <label className="text-xs font-semibold text-slate-600">
+              Max Uses / User
+            </label>
+            <input
+              type="number"
+              min={0}
+              value={couponMaxUses}
+              onChange={(e) => setCouponMaxUses(e.target.value)}
+              title="Use 1 for one-time coupons, 0 for unlimited"
+              placeholder="1"
+              className="w-full h-9 px-3 rounded-xl border border-[#CBD5E1] text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-[#009B9E]"
+            />
+          </div>
           <button
             type="submit"
             disabled={savingCoupon}
+            data-testid="save-coupon-btn"
             className="h-9 px-4 rounded-xl bg-[#009B9E] hover:bg-[#007F82] text-white text-xs font-bold cursor-pointer disabled:opacity-60"
           >
-            {savingCoupon ? "Saving..." : "Add Coupon"}
+            {savingCoupon
+              ? "Saving..."
+              : editingCouponCode
+                ? "Update Coupon"
+                : "Add Coupon"}
           </button>
         </form>
 
+        <p className="text-[11px] text-slate-500">
+          Set Max Uses / User to <strong>1</strong> for one-time coupons per account, or <strong>0</strong> for unlimited reuse.
+        </p>
+
         {coupons.length > 0 && (
           <div className="flex flex-wrap gap-2">
-            {coupons.map((c) => (
-              <div
-                key={c.code}
-                className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs ${
-                  c.active
-                    ? "border-[#009B9E]/30 bg-[#E6F6F6] text-[#007F82]"
-                    : "border-[#E2E8F0] bg-slate-100 text-slate-500"
-                }`}
-              >
-                <span className="font-bold">{c.code}</span>
-                <span className="tabular-nums">
-                  {c.discountType === "percent"
-                    ? `${c.value}% off`
-                    : `₹${c.value} off`}
-                  {c.minOrder > 0 ? ` • min ₹${c.minOrder}` : ""}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => void handleToggleCoupon(c.code)}
-                  className="underline font-semibold cursor-pointer"
+            {coupons.map((c) => {
+              const busy = busyCouponCode === c.code;
+              return (
+                <div
+                  key={c.code}
+                  className={`inline-flex flex-wrap items-center gap-2 rounded-xl border px-3 py-1.5 text-xs ${
+                    c.active
+                      ? "border-[#009B9E]/30 bg-[#E6F6F6] text-[#007F82]"
+                      : "border-[#E2E8F0] bg-slate-100 text-slate-500"
+                  }`}
                 >
-                  {c.active ? "Disable" : "Enable"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleDeleteCoupon(c.code)}
-                  aria-label={`Delete coupon ${c.code}`}
-                  className="text-[#E11D5A] hover:opacity-75 cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            ))}
+                  <span className="font-bold">{c.code}</span>
+                  <span className="tabular-nums">
+                    {c.discountType === "percent"
+                      ? `${c.value}% off`
+                      : `₹${c.value} off`}
+                    {c.minOrder > 0 ? ` • min ₹${c.minOrder}` : ""}
+                    {c.maxUsesPerUser === 0
+                      ? " • multi-use"
+                      : " • 1 use/user"}
+                  </span>
+                  {c.source === "sheet" && (
+                    <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-semibold">
+                      Sheet fallback
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => handleEditCoupon(c)}
+                    className="underline font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    Edit
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleToggleCoupon(c)}
+                    className="underline font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    {c.active ? "Disable" : "Enable"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleDeleteCoupon(c)}
+                    aria-label={`Delete coupon ${c.code}`}
+                    className="text-[#E11D5A] hover:opacity-75 cursor-pointer disabled:opacity-50"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>

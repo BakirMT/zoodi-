@@ -1,0 +1,74 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // Replace with your exact authorized admin email(s) matching VITE_ADMIN_EMAILS.
+    // Never trust an `isAdmin` field inside `users/{uid}`.
+    function isAdmin() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email in [
+          "bakirmannarkkad170@gmail.com"
+        ];
+    }
+
+    // Per-account profile (explicitly disallow client-side `isAdmin` writes)
+    match /users/{uid} {
+      allow read: if isOwner(uid);
+      allow create, update: if isOwner(uid)
+        && !("isAdmin" in request.resource.data);
+      allow delete: if false;
+
+      match /addresses/{addressId} {
+        allow read, write: if isOwner(uid);
+      }
+
+      match /cart/{itemKey} {
+        allow read, write: if isOwner(uid);
+      }
+
+      match /wishlist/{productId} {
+        allow read, write: if isOwner(uid);
+      }
+
+      match /usedCoupons/{couponCode} {
+        allow read, create: if isOwner(uid);
+        allow update, delete: if false;
+      }
+    }
+
+    // Store-wide promo coupons (readable by signed-in users; editable only by verified admins)
+    match /coupons/{code} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
+    // Hybrid orders (customers read/create own orders; cancel/return updates allowed narrowly)
+    match /orders/{orderId} {
+      allow read: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isSignedIn()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.status == "Pending"
+        && request.resource.data.paymentStatus == "Pending";
+      allow update: if isAdmin() || (
+        isSignedIn()
+        && resource.data.userId == request.auth.uid
+        && request.resource.data.userId == resource.data.userId
+        && request.resource.data.total == resource.data.total
+        && (
+          (resource.data.status == "Pending" && request.resource.data.status == "Cancelled")
+          || (resource.data.status == "Delivered" && request.resource.data.status == "Return Requested")
+        )
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["status", "updatedAt"])
+      );
+      allow delete: if false;
+    }
+  }
+}

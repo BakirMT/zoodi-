@@ -35,6 +35,7 @@ import {
 } from "../utils/adminLockUtils";
 import type {
   AdminTab,
+  CouponCode,
   OrderRecord,
   OrderStatus,
   PaymentStatus,
@@ -54,6 +55,7 @@ interface AdminDashboardProps {
   authReady: boolean;
   unlocked: boolean;
   settings: StorefrontSettings;
+  coupons?: CouponCode[];
   onUnlock: () => void;
   onLock: () => void;
   onSessionInvalidated: () => void;
@@ -68,6 +70,7 @@ export function AdminDashboard({
   authReady,
   unlocked,
   settings,
+  coupons = [],
   onUnlock,
   onLock,
   onSessionInvalidated,
@@ -692,6 +695,7 @@ export function AdminDashboard({
         <AdminEventsTab
           products={adminProducts}
           settings={settings}
+          coupons={coupons}
           onSaveSettings={onSaveSettings}
           onPatchProductLocal={handlePatchAdminProductLocal}
           onProductsChanged={async () => {

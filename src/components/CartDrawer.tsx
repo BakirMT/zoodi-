@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ChevronLeft,
   Minus,
@@ -15,6 +15,7 @@ import type {
   CouponCode,
   CustomerDetails,
   EventOffer,
+  PaymentMethod,
   SavedAddress,
   StorefrontSettings,
 } from "../types";
@@ -38,6 +39,9 @@ interface CartDrawerProps {
   settings: StorefrontSettings;
   events?: EventOffer[];
   coupons?: CouponCode[];
+  usedCouponCodes?: string[];
+  appliedCouponCode?: string;
+  onAppliedCouponChange?: (code: string) => void;
   initialCustomerDetails: CustomerDetails;
   userEmail?: string;
   savedAddresses: SavedAddress[];
@@ -46,7 +50,18 @@ interface CartDrawerProps {
   ) => Promise<void>;
   onDeleteAddress: (id: string) => Promise<void>;
   onSetDefaultAddress: (id: string) => Promise<void>;
-  onOrderCreated: (orderId: string, customer: CustomerDetails) => void;
+  onOrderCreated: (payload: {
+    orderId: string;
+    customer: CustomerDetails;
+    mode: "direct" | "cart";
+    items: CartItem[];
+    subtotal: number;
+    discount: number;
+    couponCode: string;
+    deliveryCharge: number;
+    total: number;
+    paymentMethod: PaymentMethod;
+  }) => void | Promise<void>;
   onBack: () => void;
   onUpdateQty: (lineKey: string, delta: number) => void;
   onRemoveItem: (lineKey: string) => void;
@@ -60,6 +75,9 @@ export function CartDrawer({
   settings,
   events = [],
   coupons = [],
+  usedCouponCodes = [],
+  appliedCouponCode: controlledCouponCode,
+  onAppliedCouponChange,
   initialCustomerDetails,
   userEmail = "",
   savedAddresses,
@@ -75,13 +93,33 @@ export function CartDrawer({
   onNotify,
 }: CartDrawerProps) {
   const [checkoutOpen, setCheckoutOpen] = useState(false);
-  const [couponInput, setCouponInput] = useState("");
-  const [appliedCouponCode, setAppliedCouponCode] = useState("");
+  const [couponInput, setCouponInput] = useState(controlledCouponCode ?? "");
+  const [localAppliedCouponCode, setLocalAppliedCouponCode] = useState("");
   const [couponError, setCouponError] = useState("");
+
+  const appliedCouponCode =
+    controlledCouponCode !== undefined
+      ? controlledCouponCode
+      : localAppliedCouponCode;
+
+  const setAppliedCouponCode = (next: string) => {
+    if (onAppliedCouponChange) {
+      onAppliedCouponChange(next);
+    } else {
+      setLocalAppliedCouponCode(next);
+    }
+  };
+
+  useEffect(() => {
+    if (controlledCouponCode === "") {
+      setCouponInput("");
+      setCouponError("");
+    }
+  }, [controlledCouponCode]);
 
   const totals = calculateEventSubtotal(items, events);
   const couponEval = appliedCouponCode
-    ? evaluateCoupon(appliedCouponCode, coupons, totals.subtotal)
+    ? evaluateCoupon(appliedCouponCode, coupons, totals.subtotal, usedCouponCodes)
     : null;
   const couponDiscount = couponEval?.valid ? couponEval.discount : 0;
   const discountedSubtotal = Math.max(0, totals.subtotal - couponDiscount);
@@ -95,7 +133,7 @@ export function CartDrawer({
 
   const handleApplyCoupon = () => {
     const code = couponInput.trim().toUpperCase();
-    const res = evaluateCoupon(code, coupons, totals.subtotal);
+    const res = evaluateCoupon(code, coupons, totals.subtotal, usedCouponCodes);
     if (!res.valid) {
       setCouponError(res.error || "Invalid promo code.");
       return;
@@ -421,6 +459,7 @@ export function CartDrawer({
         settings={settings}
         events={events}
         coupons={coupons}
+        usedCouponCodes={usedCouponCodes}
         initialCouponCode={appliedCouponCode}
         initialCustomerDetails={initialCustomerDetails}
         userEmail={userEmail}

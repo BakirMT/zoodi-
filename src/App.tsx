@@ -37,10 +37,13 @@ import { ProfileView } from "./components/ProfileView";
 import { SpecialOffersView } from "./components/SpecialOffersView";
 import { Toast } from "./components/Toast";
 import {
-  loadSavedAddresses,
-  removeSavedAddress,
-  setDefaultSavedAddress,
-  upsertSavedAddress,
+  loadGuestAddresses,
+  removeGuestAddress,
+  setDefaultGuestAddress,
+  upsertGuestAddress,
+  buildNormalizedUpsertAddresses,
+  ensureSingleDefaultAddress,
+  sortSavedAddresses,
 } from "./services/addressService";
 import {
   fetchSettings,
@@ -52,10 +55,32 @@ import {
   logoutOneSignal,
   syncOneSignalEmail,
 } from "./services/oneSignal";
+import {
+  addUserWishlistItem,
+  clearUserCartBatch,
+  deleteUserAddressBatch,
+  deleteUserCartItem,
+  recordUsedCoupon,
+  removeUserWishlistItem,
+  saveOrderToFirestore,
+  subscribeCoupons,
+  subscribeUserAddresses,
+  subscribeUserCartDocs,
+  subscribeUserOrders,
+  subscribeUserProfile,
+  subscribeUserUsedCoupons,
+  subscribeUserWishlistIds,
+  syncUserAddressesBatch,
+  upsertUserCartItem,
+  upsertUserProfile,
+} from "./services/userFirestore";
 import type {
   AppView,
   CartItem,
+  CouponCode,
   CustomerDetails,
+  OrderRecord,
+  PaymentMethod,
   Product,
   SavedAddress,
   StorefrontSettings,
@@ -65,7 +90,15 @@ import {
   clearAdminLockSession,
   readAdminLockSession,
 } from "./utils/adminLockUtils";
-import { buildProfileStorageKey, isAdminRoute } from "./utils/authUtils";
+import { isAdminRoute } from "./utils/authUtils";
+import {
+  GUEST_STORAGE_KEYS,
+  buildFirestoreCartItemKey,
+  buildFirestoreOrderItems,
+  fromFirestoreCartDoc,
+  getCartDocKeyFromItem,
+  mergeCouponsWithFallback,
+} from "./utils/firestoreSyncUtils";
 import {
   SPECIAL_OFFERS_CATEGORY,
   calculateEventSubtotal,
@@ -89,10 +122,6 @@ import {
   normalizeStorefrontSettings,
 } from "./utils/settingsUtils";
 
-const CART_STORAGE_KEY = "zoodi_cart_v1";
-const FAVORITES_STORAGE_KEY = "zoodi_favorites_v1";
-const LOCAL_ORDERS_STORAGE_KEY = "zoodi_local_order_ids_v1";
-const GUEST_PROFILE_KEY = "zoodi_profile_guest";
 const SETTINGS_CACHE_KEY = "zoodi_settings_cache_v1";
 
 const EMPTY_DETAILS: CustomerDetails = {
@@ -100,6 +129,7 @@ const EMPTY_DETAILS: CustomerDetails = {
   phone: "",
   address: "",
   email: "",
+  alternatePhone: "",
 };
 
 const SECTION_ICONS: Record<
@@ -180,19 +210,30 @@ export default function App() {
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [directBuyItem, setDirectBuyItem] = useState<CartItem | null>(null);
 
-  const [cart, setCart] = useState<CartItem[]>(() =>
-    loadJson<CartItem[]>(CART_STORAGE_KEY, [])
+  const [guestCart, setGuestCart] = useState<CartItem[]>(() =>
+    loadJson<CartItem[]>(GUEST_STORAGE_KEYS.cart, [])
   );
+  const [remoteCartDocs, setRemoteCartDocs] = useState<
+    Array<{ id: string; data: Record<string, unknown> }>
+  >([]);
   const [favorites, setFavorites] = useState<string[]>(() =>
-    loadJson<string[]>(FAVORITES_STORAGE_KEY, [])
+    loadJson<string[]>(GUEST_STORAGE_KEYS.wishlist, [])
   );
   const [localOrderIds, setLocalOrderIds] = useState<string[]>(() =>
-    loadJson<string[]>(LOCAL_ORDERS_STORAGE_KEY, [])
+    loadJson<string[]>(GUEST_STORAGE_KEYS.orderIds, [])
   );
   const [customerDetails, setCustomerDetails] = useState<CustomerDetails>(
-    () => loadJson<CustomerDetails>(GUEST_PROFILE_KEY, EMPTY_DETAILS)
+    () => loadJson<CustomerDetails>(GUEST_STORAGE_KEYS.profile, EMPTY_DETAILS)
   );
-  const [savedAddresses, setSavedAddresses] = useState<SavedAddress[]>([]);
+  const [savedAddresses, setSavedAddresses] = useState<SavedAddress[]>(() =>
+    loadGuestAddresses()
+  );
+  const [firestoreCoupons, setFirestoreCoupons] = useState<CouponCode[]>([]);
+  const [usedCouponCodes, setUsedCouponCodes] = useState<string[]>([]);
+  const [appliedCouponCode, setAppliedCouponCode] = useState("");
+  const [myOrders, setMyOrders] = useState<OrderRecord[]>([]);
+  const [myOrdersLoading, setMyOrdersLoading] = useState(false);
+
   const [activePolicyModal, setActivePolicyModal] =
     useState<PolicyModalType | null>(null);
   const [adminUnlocked, setAdminUnlocked] = useState(() =>
@@ -206,6 +247,50 @@ export default function App() {
   const catalogRequestIdRef = useRef(0);
   const prevViewRef = useRef<AppView>(activeView);
   const hadAuthUserRef = useRef(false);
+  const activeUidRef = useRef<string | null>(null);
+  const firestoreUnsubsRef = useRef<Array<() => void>>([]);
+  const isInitialUserHydrationRef = useRef(false);
+
+  const cleanupFirestoreListeners = useCallback(() => {
+    const unsubs = firestoreUnsubsRef.current;
+    firestoreUnsubsRef.current = [];
+    for (const unsub of unsubs) {
+      try {
+        unsub();
+      } catch {
+        // Ignore teardown errors during auth state transitions
+      }
+    }
+  }, []);
+
+  const resetAccountMemoryState = useCallback(() => {
+    setGuestCart([]);
+    setRemoteCartDocs([]);
+    setFavorites([]);
+    setSavedAddresses([]);
+    setCustomerDetails(EMPTY_DETAILS);
+    setMyOrders([]);
+    setMyOrdersLoading(false);
+    setFirestoreCoupons([]);
+    setUsedCouponCodes([]);
+    setAppliedCouponCode("");
+    setDirectBuyItem(null);
+  }, []);
+
+  const handleBeforeSignOut = useCallback(() => {
+    // Unsubscribe ALL Firestore listeners BEFORE clearing auth state to avoid permission-denied errors
+    cleanupFirestoreListeners();
+    activeUidRef.current = null;
+    hadAuthUserRef.current = false;
+    resetAccountMemoryState();
+    clearAdminLockSession();
+    setAdminUnlocked(false);
+    try {
+      logoutOneSignal();
+    } catch {
+      // Non-fatal
+    }
+  }, [cleanupFirestoreListeners, resetAccountMemoryState]);
 
   const showToast = useCallback((type: ToastMessage["type"], text: string) => {
     if (toastTimerRef.current !== null) {
@@ -222,38 +307,139 @@ export default function App() {
     initOneSignalOnce();
   }, []);
 
-  // Listen for Firebase auth state, load saved addresses, and sync OneSignal email
+  // Listen for Firebase auth state and manage isolated per-account Firestore subscriptions
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
+      // Step 1: Always tear down any previous Firestore listeners BEFORE changing auth state
+      cleanupFirestoreListeners();
+
+      const nextUid = firebaseUser?.uid ?? null;
+      const prevUid = activeUidRef.current;
+      const uidChanged = prevUid !== nextUid;
+      activeUidRef.current = nextUid;
+
+      if (!firebaseUser) {
+        if (hadAuthUserRef.current || prevUid !== null) {
+          resetAccountMemoryState();
+          clearAdminLockSession();
+          setAdminUnlocked(false);
+          hadAuthUserRef.current = false;
+          try {
+            logoutOneSignal();
+          } catch {
+            // Non-fatal
+          }
+        }
+        // Load isolated guest data strictly from zoodi_guest_* localStorage keys
+        setGuestCart(loadJson<CartItem[]>(GUEST_STORAGE_KEYS.cart, []));
+        setFavorites(loadJson<string[]>(GUEST_STORAGE_KEYS.wishlist, []));
+        setLocalOrderIds(loadJson<string[]>(GUEST_STORAGE_KEYS.orderIds, []));
+        setCustomerDetails(
+          loadJson<CustomerDetails>(GUEST_STORAGE_KEYS.profile, EMPTY_DETAILS)
+        );
+        setSavedAddresses(loadGuestAddresses());
+        setUser(null);
+        setAuthReady(true);
+        return;
+      }
+
+      if (uidChanged && prevUid !== null) {
+        // Switching Account A -> Account B: clear all in-memory state & admin lock first
+        resetAccountMemoryState();
+        clearAdminLockSession();
+        setAdminUnlocked(false);
+      } else if (uidChanged && prevUid === null) {
+        // Transitioning Guest -> Account: do NOT copy guest data into the signed-in account
+        resetAccountMemoryState();
+      }
+
+      hadAuthUserRef.current = true;
+      isInitialUserHydrationRef.current = true;
       setUser(firebaseUser);
       setAuthReady(true);
-      const profileKey = firebaseUser
-        ? buildProfileStorageKey(firebaseUser.uid)
-        : GUEST_PROFILE_KEY;
-      const stored = loadJson<CustomerDetails>(profileKey, EMPTY_DETAILS);
+      setMyOrdersLoading(true);
       setCustomerDetails({
-        name: stored.name || firebaseUser?.displayName || "",
-        phone: stored.phone || "",
-        address: stored.address || "",
-        email: stored.email || firebaseUser?.email || "",
+        name: firebaseUser.displayName || "",
+        phone: "",
+        alternatePhone: "",
+        address: "",
+        email: firebaseUser.email || "",
       });
 
-      void loadSavedAddresses(firebaseUser?.uid ?? null).then((list) => {
-        setSavedAddresses(list);
-      });
-
-      if (firebaseUser) {
-        hadAuthUserRef.current = true;
-        if (firebaseUser.email) {
-          syncOneSignalEmail(firebaseUser.email);
-        }
-      } else if (hadAuthUserRef.current) {
-        hadAuthUserRef.current = false;
-        logoutOneSignal();
+      if (firebaseUser.email) {
+        syncOneSignalEmail(firebaseUser.email);
       }
+
+      const uid = firebaseUser.uid;
+      const unsubs = [
+        subscribeUserProfile(uid, (profile) => {
+          if (activeUidRef.current !== uid) return;
+          if (!profile) {
+            if (isInitialUserHydrationRef.current) {
+              isInitialUserHydrationRef.current = false;
+              void upsertUserProfile(uid, {
+                displayName: firebaseUser.displayName || "",
+                email: firebaseUser.email || "",
+                phone: "",
+                alternatePhone: "",
+                photoURL: firebaseUser.photoURL || "",
+              }).catch(() => {
+                // Non-fatal if rules deny write
+              });
+            }
+            return;
+          }
+          isInitialUserHydrationRef.current = false;
+          setCustomerDetails((prev) => ({
+            ...prev,
+            name: profile.displayName || firebaseUser.displayName || "",
+            email: profile.email || firebaseUser.email || "",
+            phone: profile.phone || "",
+            alternatePhone: profile.alternatePhone || "",
+          }));
+        }),
+        subscribeUserAddresses(uid, (list) => {
+          if (activeUidRef.current !== uid) return;
+          setSavedAddresses(list);
+        }),
+        subscribeUserCartDocs(uid, (docs) => {
+          if (activeUidRef.current !== uid) return;
+          setRemoteCartDocs(docs);
+        }),
+        subscribeUserWishlistIds(uid, (ids) => {
+          if (activeUidRef.current !== uid) return;
+          setFavorites(ids);
+        }),
+        subscribeUserUsedCoupons(uid, (codes) => {
+          if (activeUidRef.current !== uid) return;
+          setUsedCouponCodes(codes);
+        }),
+        subscribeUserOrders(
+          uid,
+          (ordersList) => {
+            if (activeUidRef.current !== uid) return;
+            setMyOrders(ordersList);
+            setMyOrdersLoading(false);
+          },
+          () => {
+            if (activeUidRef.current !== uid) return;
+            setMyOrdersLoading(false);
+          }
+        ),
+        subscribeCoupons((list) => {
+          if (activeUidRef.current !== uid) return;
+          setFirestoreCoupons(list);
+        }),
+      ];
+
+      firestoreUnsubsRef.current = unsubs;
     });
-    return () => unsubscribe();
-  }, []);
+
+    return () => {
+      unsubscribe();
+      cleanupFirestoreListeners();
+    };
+  }, [cleanupFirestoreListeners, resetAccountMemoryState]);
 
   // Sync secret /admin route with browser history
   useEffect(() => {
@@ -345,94 +531,137 @@ export default function App() {
     };
   }, [loadCatalog, loadSettings]);
 
+  // Derive active cart: Firestore docs (when signed in) or isolated guest cart
+  const cart = useMemo<CartItem[]>(() => {
+    if (!user) return guestCart;
+    return remoteCartDocs
+      .map((entry) => fromFirestoreCartDoc(entry.data, products))
+      .filter((item): item is CartItem => item !== null);
+  }, [user, guestCart, remoteCartDocs, products]);
+
+  // Persist guest-only data strictly under zoodi_guest_* keys when signed out
   useEffect(() => {
+    if (user) return;
     try {
-      localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cart));
+      localStorage.setItem(GUEST_STORAGE_KEYS.cart, JSON.stringify(guestCart));
     } catch {
       // Ignore storage quota errors
     }
-  }, [cart]);
+  }, [user, guestCart]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(FAVORITES_STORAGE_KEY, JSON.stringify(favorites));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [favorites]);
-
-  useEffect(() => {
+    if (user) return;
     try {
       localStorage.setItem(
-        LOCAL_ORDERS_STORAGE_KEY,
+        GUEST_STORAGE_KEYS.wishlist,
+        JSON.stringify(favorites)
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [user, favorites]);
+
+  useEffect(() => {
+    if (user) return;
+    try {
+      localStorage.setItem(
+        GUEST_STORAGE_KEYS.orderIds,
         JSON.stringify(localOrderIds)
       );
     } catch {
       // Ignore storage quota errors
     }
-  }, [localOrderIds]);
+  }, [user, localOrderIds]);
 
   const handleSaveCustomerDetails = useCallback(
-    (details: CustomerDetails) => {
+    async (details: CustomerDetails) => {
       setCustomerDetails(details);
-      const profileKey = user
-        ? buildProfileStorageKey(user.uid)
-        : GUEST_PROFILE_KEY;
+      if (user) {
+        try {
+          await upsertUserProfile(user.uid, {
+            displayName: details.name || user.displayName || "",
+            email: details.email || user.email || "",
+            phone: details.phone || "",
+            alternatePhone: details.alternatePhone || "",
+            photoURL: user.photoURL || "",
+          });
+        } catch {
+          showToast("error", "Could not sync profile to cloud.");
+        }
+        return;
+      }
       try {
-        localStorage.setItem(profileKey, JSON.stringify(details));
+        localStorage.setItem(
+          GUEST_STORAGE_KEYS.profile,
+          JSON.stringify(details)
+        );
       } catch {
         // Ignore storage quota errors
       }
     },
-    [user]
-  );
-
-  const handleOrderCreated = useCallback(
-    (orderId: string, customer: CustomerDetails) => {
-      setLocalOrderIds((prev) =>
-        prev.includes(orderId) ? prev : [orderId, ...prev]
-      );
-      handleSaveCustomerDetails(customer);
-    },
-    [handleSaveCustomerDetails]
+    [user, showToast]
   );
 
   const handleSaveAddress = useCallback(
     async (
       address: Omit<SavedAddress, "id" | "updatedAt"> & { id?: string }
     ) => {
-      const next = await upsertSavedAddress(
-        user?.uid ?? null,
-        savedAddresses,
-        address
-      );
-      setSavedAddresses(next);
+      if (!user) {
+        setSavedAddresses(upsertGuestAddress(savedAddresses, address));
+        return;
+      }
+      const normalized = buildNormalizedUpsertAddresses(savedAddresses, address);
+      setSavedAddresses(normalized);
+      try {
+        await syncUserAddressesBatch(user.uid, normalized);
+      } catch {
+        showToast("error", "Could not save address to your account.");
+      }
     },
-    [user?.uid, savedAddresses]
+    [user, savedAddresses, showToast]
   );
 
   const handleDeleteAddress = useCallback(
     async (id: string) => {
-      const next = await removeSavedAddress(
-        user?.uid ?? null,
-        savedAddresses,
-        id
+      if (!user) {
+        setSavedAddresses(removeGuestAddress(savedAddresses, id));
+        return;
+      }
+      const remaining = savedAddresses.filter((a) => a.id !== id);
+      const normalized = sortSavedAddresses(
+        ensureSingleDefaultAddress(remaining)
       );
-      setSavedAddresses(next);
+      setSavedAddresses(normalized);
+      try {
+        await deleteUserAddressBatch(
+          user.uid,
+          id,
+          normalized.find((a) => a.isDefault)?.id
+        );
+      } catch {
+        showToast("error", "Could not delete address from your account.");
+      }
     },
-    [user?.uid, savedAddresses]
+    [user, savedAddresses, showToast]
   );
 
   const handleSetDefaultAddress = useCallback(
     async (id: string) => {
-      const next = await setDefaultSavedAddress(
-        user?.uid ?? null,
-        savedAddresses,
-        id
+      if (!user) {
+        setSavedAddresses(setDefaultGuestAddress(savedAddresses, id));
+        return;
+      }
+      const normalized = sortSavedAddresses(
+        ensureSingleDefaultAddress(savedAddresses, id)
       );
-      setSavedAddresses(next);
+      setSavedAddresses(normalized);
+      try {
+        await syncUserAddressesBatch(user.uid, normalized);
+      } catch {
+        showToast("error", "Could not update default address.");
+      }
     },
-    [user?.uid, savedAddresses]
+    [user, savedAddresses, showToast]
   );
 
   const events = useMemo(
@@ -440,9 +669,85 @@ export default function App() {
     [settings.EVENTS_DATA]
   );
 
-  const coupons = useMemo(
+  const sheetFallbackCoupons = useMemo(
     () => parseCouponsData(settings.COUPONS_DATA),
     [settings.COUPONS_DATA]
+  );
+
+  const coupons = useMemo(
+    () =>
+      user
+        ? mergeCouponsWithFallback(firestoreCoupons, sheetFallbackCoupons)
+        : sheetFallbackCoupons,
+    [user, firestoreCoupons, sheetFallbackCoupons]
+  );
+
+  const handleOrderCreated = useCallback(
+    async (payload: {
+      orderId: string;
+      customer: CustomerDetails;
+      mode: "direct" | "cart";
+      items: CartItem[];
+      subtotal: number;
+      discount: number;
+      couponCode: string;
+      deliveryCharge: number;
+      total: number;
+      paymentMethod: PaymentMethod;
+    }) => {
+      setAppliedCouponCode("");
+      if (!user) {
+        setLocalOrderIds((prev) =>
+          prev.includes(payload.orderId) ? prev : [payload.orderId, ...prev]
+        );
+        void handleSaveCustomerDetails(payload.customer);
+        return;
+      }
+
+      try {
+        await saveOrderToFirestore({
+          orderId: payload.orderId,
+          userId: user.uid,
+          customerName: payload.customer.name.trim(),
+          customerEmail: (payload.customer.email ?? user.email ?? "").trim(),
+          phone: payload.customer.phone.trim(),
+          address: payload.customer.address.trim(),
+          items: buildFirestoreOrderItems(payload.items, events),
+          subtotal: Math.max(0, payload.subtotal),
+          discount: Math.max(0, payload.discount),
+          couponCode: payload.couponCode.trim().toUpperCase(),
+          deliveryCharge: Math.max(0, payload.deliveryCharge),
+          total: Math.max(0, payload.total),
+          paymentMethod: payload.paymentMethod,
+          paymentStatus: "Pending",
+          status: "Pending",
+          trackingId: "",
+        });
+      } catch {
+        // Order already safely recorded in Google Sheet via Code.gs
+      }
+
+      if (payload.couponCode.trim()) {
+        try {
+          await recordUsedCoupon(
+            user.uid,
+            payload.couponCode.trim().toUpperCase(),
+            payload.orderId
+          );
+        } catch {
+          // Non-fatal
+        }
+      }
+
+      if (payload.mode === "cart") {
+        try {
+          await clearUserCartBatch(user.uid);
+        } catch {
+          // Non-fatal
+        }
+      }
+    },
+    [user, events, handleSaveCustomerDetails]
   );
 
   const cartTotals = useMemo(
@@ -578,9 +883,31 @@ export default function App() {
             }
           : {}),
       };
-      const targetKey = getCartLineKey(nextItem);
 
-      setCart((prev) => {
+      if (user) {
+        const docKey = buildFirestoreCartItemKey(
+          product.id,
+          selectedSize ?? selectedOption,
+          selectedColor
+        );
+        const existing = cart.find(
+          (item) => getCartDocKeyFromItem(item) === docKey
+        );
+        const mergedItem: CartItem = {
+          ...nextItem,
+          quantity: (existing?.quantity ?? 0) + 1,
+        };
+        void upsertUserCartItem(user.uid, docKey, mergedItem, events).catch(
+          () => {
+            showToast("error", "Could not sync cart item.");
+          }
+        );
+        showToast("success", `Added ${product.name} to cart`);
+        return;
+      }
+
+      const targetKey = getCartLineKey(nextItem);
+      setGuestCart((prev) => {
         const idx = prev.findIndex((item) => getCartLineKey(item) === targetKey);
         if (idx >= 0) {
           const updated = [...prev];
@@ -594,48 +921,116 @@ export default function App() {
       });
       showToast("success", `Added ${product.name} to cart`);
     },
-    [events, showToast]
+    [user, cart, events, showToast]
   );
 
-  const handleUpdateQty = useCallback((lineKey: string, delta: number) => {
-    setCart((prev) =>
-      prev
-        .map((item) =>
-          getCartLineKey(item) === lineKey
-            ? { ...item, quantity: item.quantity + delta }
-            : item
-        )
-        .filter((item) => item.quantity > 0)
-    );
-  }, []);
+  const handleUpdateQty = useCallback(
+    (lineKey: string, delta: number) => {
+      if (user) {
+        const target = cart.find((item) => getCartLineKey(item) === lineKey);
+        if (!target) return;
+        const docKey = getCartDocKeyFromItem(target);
+        const nextQty = target.quantity + delta;
+        if (nextQty <= 0) {
+          void deleteUserCartItem(user.uid, docKey).catch(() => {
+            showToast("error", "Could not remove cart item.");
+          });
+        } else {
+          void upsertUserCartItem(
+            user.uid,
+            docKey,
+            { ...target, quantity: nextQty },
+            events
+          ).catch(() => {
+            showToast("error", "Could not update quantity.");
+          });
+        }
+        return;
+      }
+
+      setGuestCart((prev) =>
+        prev
+          .map((item) =>
+            getCartLineKey(item) === lineKey
+              ? { ...item, quantity: item.quantity + delta }
+              : item
+          )
+          .filter((item) => item.quantity > 0)
+      );
+    },
+    [user, cart, events, showToast]
+  );
 
   const handleRemoveCartItem = useCallback(
     (lineKey: string) => {
-      setCart((prev) => prev.filter((item) => getCartLineKey(item) !== lineKey));
+      if (user) {
+        const target = cart.find((item) => getCartLineKey(item) === lineKey);
+        if (target) {
+          const docKey = getCartDocKeyFromItem(target);
+          void deleteUserCartItem(user.uid, docKey).catch(() => {
+            showToast("error", "Could not remove cart item.");
+          });
+        }
+        showToast("info", "Removed item from cart");
+        return;
+      }
+
+      setGuestCart((prev) =>
+        prev.filter((item) => getCartLineKey(item) !== lineKey)
+      );
       showToast("info", "Removed item from cart");
     },
-    [showToast]
+    [user, cart, showToast]
   );
 
   const handleClearCart = useCallback(() => {
-    setCart([]);
+    if (user) {
+      void clearUserCartBatch(user.uid).catch(() => {
+        showToast("error", "Could not clear cart.");
+      });
+      setAppliedCouponCode("");
+      showToast("info", "Shopping cart cleared");
+      return;
+    }
+
+    setGuestCart([]);
+    setAppliedCouponCode("");
     showToast("info", "Shopping cart cleared");
-  }, [showToast]);
+  }, [user, showToast]);
 
   const handleToggleFavorite = useCallback(
     (productId: string) => {
+      const exists = favorites.includes(productId);
+      if (user) {
+        if (exists) {
+          void removeUserWishlistItem(user.uid, productId).catch(() => {
+            showToast("error", "Could not update wishlist.");
+          });
+          showToast("info", "Removed from favorites");
+        } else {
+          const prod = products.find((p) => p.id === productId);
+          if (prod) {
+            void addUserWishlistItem(user.uid, prod, events).catch(() => {
+              showToast("error", "Could not save favorite.");
+            });
+          }
+          showToast("info", "Saved to favorites");
+        }
+        return;
+      }
+
       setFavorites((prev) => {
-        const exists = prev.includes(productId);
+        const has = prev.includes(productId);
         showToast(
           "info",
-          exists ? "Removed from favorites" : "Saved to favorites"
+          has ? "Removed from favorites" : "Saved to favorites"
         );
-        return exists
+        return has
           ? prev.filter((id) => id !== productId)
           : [...prev, productId];
       });
     },
-    [showToast]
+    [user, favorites, products, events, showToast]
   );
 
   const handleShareProduct = useCallback(
@@ -1360,6 +1755,9 @@ export default function App() {
             settings={settings}
             events={events}
             coupons={coupons}
+            usedCouponCodes={usedCouponCodes}
+            appliedCouponCode={appliedCouponCode}
+            onAppliedCouponChange={setAppliedCouponCode}
             initialCustomerDetails={customerDetails}
             userEmail={user?.email ?? ""}
             savedAddresses={savedAddresses}
@@ -1383,7 +1781,8 @@ export default function App() {
             savedDetails={customerDetails}
             savedAddresses={savedAddresses}
             favorites={favorites}
-            localOrderIds={localOrderIds}
+            myOrders={myOrders}
+            myOrdersLoading={myOrdersLoading}
             products={publishedProducts}
             settings={settings}
             onSaveDetails={handleSaveCustomerDetails}
@@ -1392,6 +1791,7 @@ export default function App() {
             onSetDefaultAddress={handleSetDefaultAddress}
             onOpenProduct={(p) => setSelectedProduct(p)}
             onAddToCart={(p) => handleAddToCart(p)}
+            onBeforeSignOut={handleBeforeSignOut}
             onOpenAdmin={() => handleNavigate("admin")}
             onNotify={showToast}
           />
@@ -1403,6 +1803,7 @@ export default function App() {
             authReady={authReady}
             unlocked={adminUnlocked}
             settings={settings}
+            coupons={coupons}
             onUnlock={() => setAdminUnlocked(true)}
             onLock={() => {
               clearAdminLockSession();
@@ -1528,6 +1929,8 @@ export default function App() {
         settings={settings}
         events={events}
         coupons={coupons}
+        usedCouponCodes={usedCouponCodes}
+        initialCouponCode={appliedCouponCode}
         initialCustomerDetails={customerDetails}
         userEmail={user?.email ?? ""}
         savedAddresses={savedAddresses}

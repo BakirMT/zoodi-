@@ -21,7 +21,79 @@ export interface CouponCode {
   discountType: "percent" | "flat";
   value: number;
   minOrder: number;
+  maxUsesPerUser?: number;
   active: boolean;
+  source?: "firestore" | "sheet";
+  updatedAt?: string;
+}
+
+export interface UsedCouponRecord {
+  code: string;
+  orderId: string;
+  usedAt?: unknown;
+}
+
+export interface FirestoreUserProfile {
+  displayName: string;
+  email: string;
+  phone: string;
+  alternatePhone: string;
+  photoURL: string;
+  updatedAt?: unknown;
+}
+
+export interface FirestoreCartItemDoc {
+  productId: string;
+  name: string;
+  image: string;
+  price: number | null;
+  regularPrice: number | null;
+  qty: number;
+  size: string;
+  color: string;
+  eventTitle: string;
+  updatedAt?: unknown;
+}
+
+export interface FirestoreWishlistItemDoc {
+  productId: string;
+  name: string;
+  image: string;
+  price: number | null;
+  regularPrice: number | null;
+  addedAt?: unknown;
+}
+
+export interface FirestoreOrderItem {
+  productId: string;
+  name: string;
+  qty: number;
+  price: number;
+  size: string;
+  color: string;
+  variant: string;
+  eventTitle?: string;
+}
+
+export interface FirestoreOrderDoc {
+  orderId: string;
+  userId: string;
+  customerName: string;
+  customerEmail: string;
+  phone: string;
+  address: string;
+  items: FirestoreOrderItem[];
+  subtotal: number;
+  discount: number;
+  couponCode: string;
+  deliveryCharge: number;
+  total: number;
+  paymentMethod: string;
+  paymentStatus: PaymentStatus;
+  status: OrderStatus;
+  trackingId: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
 }
 
 export interface Product {
@@ -132,6 +204,7 @@ export type OrderStatus =
   | "Shipped"
   | "Out for Delivery"
   | "Delivered"
+  | "Return Requested"
   | "Cancelled"
   | "Returned";
 
@@ -160,6 +233,11 @@ export interface OrderRecord {
   itemsSummary: string;
   total: number;
   status: OrderStatus;
+  userId?: string;
+  subtotal?: number;
+  discount?: number;
+  couponCode?: string;
+  createdAtMs?: number;
   raw: RawSheetRecord;
 }
 

@@ -9,6 +9,7 @@ import {
   Truck,
 } from "lucide-react";
 import { updateOrderStatus } from "../../services/api";
+import { updateOrderInFirestore } from "../../services/userFirestore";
 import type { OrderRecord, OrderStatus, PaymentStatus } from "../../types";
 import {
   buildCustomerWhatsAppHref,
@@ -39,6 +40,7 @@ const STATUS_STYLE: Record<OrderStatus, string> = {
   "Out for Delivery": "bg-teal-50 text-teal-800 border-teal-200",
   Delivered: "bg-emerald-50 text-emerald-800 border-emerald-200",
   Cancelled: "bg-rose-50 text-[#E11D5A] border-rose-200",
+  "Return Requested": "bg-amber-50 text-amber-800 border-amber-300",
   Returned: "bg-slate-100 text-slate-700 border-slate-300",
 };
 
@@ -73,6 +75,11 @@ export function AdminOrdersTab({
     setUpdatingId(order.orderId);
     try {
       await updateOrderStatus(order.orderId, nextStatus, {
+        paymentStatus: nextPaymentStatus,
+        trackingId: nextTrackingId,
+      });
+      await updateOrderInFirestore(order.orderId, {
+        status: nextStatus,
         paymentStatus: nextPaymentStatus,
         trackingId: nextTrackingId,
       });

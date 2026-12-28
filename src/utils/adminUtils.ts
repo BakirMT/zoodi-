@@ -14,6 +14,7 @@ export const ORDER_STATUSES: OrderStatus[] = [
   "Shipped",
   "Out for Delivery",
   "Delivered",
+  "Return Requested",
   "Cancelled",
   "Returned",
 ];

@@ -51,6 +51,7 @@ interface CheckoutModalProps {
   settings: StorefrontSettings;
   events?: EventOffer[];
   coupons?: CouponCode[];
+  usedCouponCodes?: string[];
   initialCouponCode?: string;
   initialCustomerDetails: CustomerDetails;
   userEmail?: string;
@@ -61,7 +62,18 @@ interface CheckoutModalProps {
   onDeleteAddress: (id: string) => Promise<void>;
   onSetDefaultAddress: (id: string) => Promise<void>;
   onClose: () => void;
-  onOrderCreated: (orderId: string, customer: CustomerDetails) => void;
+  onOrderCreated: (payload: {
+    orderId: string;
+    customer: CustomerDetails;
+    mode: "direct" | "cart";
+    items: CartItem[];
+    subtotal: number;
+    discount: number;
+    couponCode: string;
+    deliveryCharge: number;
+    total: number;
+    paymentMethod: PaymentMethod;
+  }) => void | Promise<void>;
   onUpdateCartQty?: (lineKey: string, delta: number) => void;
   onClearCartAfterOrder?: () => void;
   onContinueShopping?: () => void;
@@ -102,6 +114,7 @@ export function CheckoutModal({
   settings,
   events = [],
   coupons = [],
+  usedCouponCodes = [],
   initialCouponCode = "",
   initialCustomerDetails,
   userEmail = "",
@@ -214,9 +227,9 @@ export function CheckoutModal({
   const couponEval = useMemo(
     () =>
       appliedCouponCode
-        ? evaluateCoupon(appliedCouponCode, coupons, totals.subtotal)
+        ? evaluateCoupon(appliedCouponCode, coupons, totals.subtotal, usedCouponCodes)
         : null,
-    [appliedCouponCode, coupons, totals.subtotal]
+    [appliedCouponCode, coupons, totals.subtotal, usedCouponCodes]
   );
   const couponDiscount = couponEval?.valid ? couponEval.discount : 0;
   const discountedSubtotal = Math.max(0, totals.subtotal - couponDiscount);
@@ -290,18 +303,31 @@ export function CheckoutModal({
     setFormError("");
 
     try {
-      const validCouponCode = couponEval?.valid ? appliedCouponCode : "";
+      const liveCouponEval = appliedCouponCode
+        ? evaluateCoupon(appliedCouponCode, coupons, totals.subtotal, usedCouponCodes)
+        : null;
+      if (appliedCouponCode && liveCouponEval && !liveCouponEval.valid) {
+        setCouponError(liveCouponEval.error || "Promo code is no longer valid.");
+        setFormError(liveCouponEval.error || "Promo code is no longer valid.");
+        setSubmitting(false);
+        return;
+      }
+      const validCouponCode = liveCouponEval?.valid ? appliedCouponCode : "";
+      const finalCouponDiscount = liveCouponEval?.valid ? liveCouponEval.discount : 0;
+      const finalDiscountedSubtotal = Math.max(0, totals.subtotal - finalCouponDiscount);
+      const finalDelivery = calculateDeliverySummary(finalDiscountedSubtotal, settings);
+
       const orderId = await createOrder(
         orderCustomer,
         activeItems,
-        delivery.grandTotal,
+        finalDelivery.grandTotal,
         {
-          deliveryCharge: delivery.deliveryCharge,
+          deliveryCharge: finalDelivery.deliveryCharge,
           paymentMethod,
           paymentStatus: "Pending",
           events,
           couponCode: validCouponCode || undefined,
-          couponDiscount: validCouponCode ? couponDiscount : undefined,
+          couponDiscount: validCouponCode ? finalCouponDiscount : undefined,
         }
       );
       const whatsAppUrl = buildWhatsAppOrderUrl(
@@ -309,23 +335,34 @@ export function CheckoutModal({
         orderCustomer,
         orderId,
         {
-          deliveryCharge: delivery.deliveryCharge,
+          deliveryCharge: finalDelivery.deliveryCharge,
           paymentMethod,
-          grandTotal: delivery.grandTotal,
+          grandTotal: finalDelivery.grandTotal,
           supportWhatsApp: settings.support_whatsapp,
           couponCode: validCouponCode || undefined,
-          couponDiscount: validCouponCode ? couponDiscount : undefined,
+          couponDiscount: validCouponCode ? finalCouponDiscount : undefined,
         }
       );
-      onOrderCreated(orderId, orderCustomer);
+      await onOrderCreated({
+        orderId,
+        customer: orderCustomer,
+        mode,
+        items: activeItems,
+        subtotal: totals.subtotal,
+        discount: validCouponCode ? finalCouponDiscount : 0,
+        couponCode: validCouponCode,
+        deliveryCharge: finalDelivery.deliveryCharge,
+        total: finalDelivery.grandTotal,
+        paymentMethod,
+      });
       setConfirmedOrder({
         orderId,
         items: activeItems,
         subtotal: totals.subtotal,
         couponCode: validCouponCode,
-        couponDiscount: validCouponCode ? couponDiscount : 0,
-        deliveryCharge: delivery.deliveryCharge,
-        total: delivery.grandTotal,
+        couponDiscount: validCouponCode ? finalCouponDiscount : 0,
+        deliveryCharge: finalDelivery.deliveryCharge,
+        total: finalDelivery.grandTotal,
         paymentMethod,
         customer: orderCustomer,
         whatsAppUrl,
@@ -344,7 +381,7 @@ export function CheckoutModal({
 
   const handleDone = () => {
     setConfirmedOrder(null);
-    if (mode === "cart" && onClearCartAfterOrder) {
+    if (mode === "cart" && onClearCartAfterOrder && items.length > 0) {
       onClearCartAfterOrder();
     }
     if (onContinueShopping) {
@@ -680,7 +717,12 @@ export function CheckoutModal({
                         data-testid="checkout-coupon-apply-btn"
                         onClick={() => {
                           const code = couponInput.trim().toUpperCase();
-                          const res = evaluateCoupon(code, coupons, totals.subtotal);
+                          const res = evaluateCoupon(
+                            code,
+                            coupons,
+                            totals.subtotal,
+                            usedCouponCodes
+                          );
                           if (!res.valid) {
                             setCouponError(res.error || "Invalid promo code.");
                             return;

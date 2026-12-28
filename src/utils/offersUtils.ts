@@ -425,11 +425,20 @@ export function parseCouponsData(raw: unknown): CouponCode[] {
     const value = Number(obj.value);
     const minOrder = Number(obj.minOrder);
     if (!Number.isFinite(value) || value <= 0) continue;
+    const maxUsesRaw = Number(obj.maxUsesPerUser);
+    const maxUsesPerUser =
+      obj.maxUsesPerUser !== undefined &&
+      obj.maxUsesPerUser !== null &&
+      Number.isFinite(maxUsesRaw) &&
+      maxUsesRaw >= 0
+        ? Math.floor(maxUsesRaw)
+        : undefined;
     result.push({
       code,
       discountType: obj.discountType === "percent" ? "percent" : "flat",
       value,
       minOrder: Number.isFinite(minOrder) && minOrder >= 0 ? minOrder : 0,
+      ...(maxUsesPerUser !== undefined ? { maxUsesPerUser } : {}),
       active: Boolean(obj.active),
     });
   }
@@ -444,6 +453,9 @@ export function serializeCouponsData(coupons: CouponCode[]): string {
       discountType: c.discountType === "percent" ? "percent" : "flat",
       value: Number(c.value),
       minOrder: Math.max(0, Number(c.minOrder) || 0),
+      ...(c.maxUsesPerUser !== undefined
+        ? { maxUsesPerUser: Math.max(0, Math.floor(c.maxUsesPerUser)) }
+        : {}),
       active: Boolean(c.active),
     }));
   return JSON.stringify(cleaned);
@@ -452,7 +464,8 @@ export function serializeCouponsData(coupons: CouponCode[]): string {
 export function evaluateCoupon(
   rawCode: string,
   coupons: CouponCode[],
-  subtotal: number
+  subtotal: number,
+  usedCouponCodes: string[] = []
 ): CouponEvaluation {
   const code = rawCode.trim().toUpperCase();
   if (!code) {
@@ -464,6 +477,18 @@ export function evaluateCoupon(
       valid: false,
       discount: 0,
       error: "Invalid or expired promo code.",
+    };
+  }
+  const isOneTimeOrLimited =
+    match.maxUsesPerUser === undefined || match.maxUsesPerUser === 1;
+  const alreadyUsed = usedCouponCodes.some(
+    (used) => used.trim().toUpperCase() === code
+  );
+  if (isOneTimeOrLimited && alreadyUsed) {
+    return {
+      valid: false,
+      discount: 0,
+      error: `Promo code ${match.code} has already been used on this account.`,
     };
   }
   if (match.minOrder > 0 && subtotal < match.minOrder) {

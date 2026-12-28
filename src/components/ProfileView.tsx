@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   createUserWithEmailAndPassword,
   sendPasswordResetEmail,
@@ -13,7 +13,7 @@ import {
   Loader2,
   LogOut,
   Printer,
-  RefreshCw,
+  Save,
   ShieldCheck,
   ShoppingBag,
   Truck,
@@ -23,7 +23,8 @@ import {
 } from "lucide-react";
 import { isAdminUser } from "../config";
 import { auth, googleProvider } from "../firebase";
-import { fetchOrders, updateOrderStatus } from "../services/api";
+import { updateOrderStatus } from "../services/api";
+import { updateOrderInFirestore } from "../services/userFirestore";
 import type {
   CustomerDetails,
   OrderRecord,
@@ -33,7 +34,6 @@ import type {
   StorefrontSettings,
 } from "../types";
 import {
-  filterCustomerOrders,
   getUserInitials,
   mapFirebaseAuthError,
 } from "../utils/authUtils";
@@ -51,15 +51,17 @@ interface ProfileViewProps {
   savedDetails: CustomerDetails;
   savedAddresses: SavedAddress[];
   favorites: string[];
-  localOrderIds: string[];
+  myOrders: OrderRecord[];
+  myOrdersLoading: boolean;
   products: Product[];
   settings?: StorefrontSettings;
-  onSaveDetails: (details: CustomerDetails) => void;
+  onSaveDetails: (details: CustomerDetails) => void | Promise<void>;
   onSaveAddress: (
     address: Omit<SavedAddress, "id" | "updatedAt"> & { id?: string }
   ) => Promise<void>;
   onDeleteAddress: (id: string) => Promise<void>;
   onSetDefaultAddress: (id: string) => Promise<void>;
+  onBeforeSignOut: () => void;
   onOpenProduct: (product: Product) => void;
   onAddToCart: (product: Product) => void;
   onOpenAdmin?: () => void;
@@ -76,6 +78,7 @@ const ORDER_STATUS_BADGE: Record<OrderStatus, string> = {
   "Out for Delivery": "bg-teal-50 text-teal-800 border-teal-200",
   Delivered: "bg-emerald-50 text-emerald-800 border-emerald-200",
   Cancelled: "bg-rose-50 text-[#E11D5A] border-rose-200",
+  "Return Requested": "bg-amber-50 text-amber-800 border-amber-300",
   Returned: "bg-slate-100 text-slate-700 border-slate-300",
 };
 
@@ -195,13 +198,15 @@ export function ProfileView({
   savedDetails,
   savedAddresses,
   favorites,
-  localOrderIds,
+  myOrders,
+  myOrdersLoading,
   products,
   settings,
   onSaveDetails,
   onSaveAddress,
   onDeleteAddress,
   onSetDefaultAddress,
+  onBeforeSignOut,
   onOpenProduct,
   onAddToCart,
   onOpenAdmin,
@@ -214,36 +219,53 @@ export function ProfileView({
   const [submitting, setSubmitting] = useState(false);
   const [authError, setAuthError] = useState("");
 
-  const [orders, setOrders] = useState<OrderRecord[]>([]);
-  const [ordersLoading, setOrdersLoading] = useState(false);
+  const [profileName, setProfileName] = useState(savedDetails.name || "");
+  const [profilePhone, setProfilePhone] = useState(savedDetails.phone || "");
+  const [profileAltPhone, setProfileAltPhone] = useState(
+    savedDetails.alternatePhone || ""
+  );
+  const [savingProfile, setSavingProfile] = useState(false);
+
   const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
   const [confirmReturnId, setConfirmReturnId] = useState<string | null>(null);
   const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
 
-  const loadMyOrders = useCallback(async () => {
-    if (!user) return;
-    setOrdersLoading(true);
-    try {
-      const all = await fetchOrders();
-      const matched = filterCustomerOrders(
-        all,
-        savedDetails.phone,
-        localOrderIds,
-        user.email
-      );
-      setOrders(matched);
-    } catch {
-      setOrders([]);
-    } finally {
-      setOrdersLoading(false);
-    }
-  }, [user, savedDetails.phone, localOrderIds]);
-
   useEffect(() => {
-    if (user) {
-      void loadMyOrders();
+    setProfileName(savedDetails.name || user?.displayName || "");
+    setProfilePhone(savedDetails.phone || "");
+    setProfileAltPhone(savedDetails.alternatePhone || "");
+  }, [savedDetails.name, savedDetails.phone, savedDetails.alternatePhone, user?.uid, user?.displayName]);
+
+  const handleSaveProfileDetails = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user) return;
+    setSavingProfile(true);
+    try {
+      const nextName = profileName.trim();
+      if (nextName && nextName !== (user.displayName ?? "")) {
+        try {
+          await updateProfile(user, { displayName: nextName });
+        } catch {
+          // Keep Firestore profile synced even if Auth displayName update fails
+        }
+      }
+      await onSaveDetails({
+        ...savedDetails,
+        name: nextName,
+        email: savedDetails.email || user.email || "",
+        phone: profilePhone.trim(),
+        alternatePhone: profileAltPhone.trim(),
+      });
+      onNotify("success", "Profile details saved.");
+    } catch (err) {
+      onNotify(
+        "error",
+        err instanceof Error ? err.message : "Could not save profile details."
+      );
+    } finally {
+      setSavingProfile(false);
     }
-  }, [user, loadMyOrders]);
+  };
 
   const handleEmailAuth = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -314,6 +336,13 @@ export function ProfileView({
 
   const handleSignOut = async () => {
     try {
+      onBeforeSignOut();
+      setFullName("");
+      setEmail("");
+      setPassword("");
+      setConfirmCancelId(null);
+      setConfirmReturnId(null);
+      setAuthError("");
       await signOut(auth);
       onNotify("info", "Signed out of your account");
     } catch (err) {
@@ -325,9 +354,7 @@ export function ProfileView({
     setUpdatingOrderId(orderId);
     try {
       await updateOrderStatus(orderId, "Cancelled");
-      setOrders((prev) =>
-        prev.map((o) => (o.orderId === orderId ? { ...o, status: "Cancelled" } : o))
-      );
+      await updateOrderInFirestore(orderId, { status: "Cancelled" });
       setConfirmCancelId(null);
       onNotify("success", `Order ${orderId} cancelled.`);
     } catch (err) {
@@ -343,12 +370,10 @@ export function ProfileView({
   const handleRequestReturn = async (orderId: string) => {
     setUpdatingOrderId(orderId);
     try {
-      await updateOrderStatus(orderId, "Returned");
-      setOrders((prev) =>
-        prev.map((o) => (o.orderId === orderId ? { ...o, status: "Returned" } : o))
-      );
+      await updateOrderStatus(orderId, "Return Requested");
+      await updateOrderInFirestore(orderId, { status: "Return Requested" });
       setConfirmReturnId(null);
-      onNotify("success", `Return/exchange requested for ${orderId}.`);
+      onNotify("success", `Return requested for ${orderId}.`);
     } catch (err) {
       onNotify(
         "error",
@@ -625,6 +650,83 @@ export function ProfileView({
       <InstallAppCard />
       <NotificationOptInCard userEmail={user.email} onNotify={onNotify} />
 
+      {/* Editable Profile Details */}
+      <form
+        onSubmit={(e) => void handleSaveProfileDetails(e)}
+        data-testid="profile-details-form"
+        className="bg-white rounded-2xl border border-[#E2E8F0] p-4 sm:p-5 space-y-3"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <UserIcon className="w-4 h-4 text-[#009B9E]" aria-hidden="true" />
+            <h2 className="text-sm font-bold text-[#132238]">Profile Details</h2>
+          </div>
+          <button
+            type="submit"
+            disabled={savingProfile}
+            data-testid="profile-save-btn"
+            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[#132238] hover:bg-[#1C3150] disabled:opacity-60 text-white text-xs font-semibold transition cursor-pointer"
+          >
+            {savingProfile ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Save className="w-3.5 h-3.5" />
+            )}
+            <span>{savingProfile ? "Saving..." : "Save"}</span>
+          </button>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label
+              htmlFor="profile-display-name"
+              className="block text-[11px] font-semibold text-slate-600 mb-1"
+            >
+              Display Name
+            </label>
+            <input
+              id="profile-display-name"
+              type="text"
+              value={profileName}
+              onChange={(e) => setProfileName(e.target.value)}
+              placeholder="Your name"
+              className="w-full h-9 px-3 rounded-xl border border-[#CBD5E1] text-xs focus:outline-none focus:ring-2 focus:ring-[#009B9E]"
+            />
+          </div>
+          <div>
+            <label
+              htmlFor="profile-phone"
+              className="block text-[11px] font-semibold text-slate-600 mb-1"
+            >
+              Phone Number
+            </label>
+            <input
+              id="profile-phone"
+              type="tel"
+              value={profilePhone}
+              onChange={(e) => setProfilePhone(e.target.value)}
+              placeholder="10-digit mobile"
+              className="w-full h-9 px-3 rounded-xl border border-[#CBD5E1] text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-[#009B9E]"
+            />
+          </div>
+          <div>
+            <label
+              htmlFor="profile-alt-phone"
+              className="block text-[11px] font-semibold text-slate-600 mb-1"
+            >
+              Alternate Phone
+            </label>
+            <input
+              id="profile-alt-phone"
+              type="tel"
+              value={profileAltPhone}
+              onChange={(e) => setProfileAltPhone(e.target.value)}
+              placeholder="Optional backup number"
+              className="w-full h-9 px-3 rounded-xl border border-[#CBD5E1] text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-[#009B9E]"
+            />
+          </div>
+        </div>
+      </form>
+
       {/* Saved Addresses Manager + My Orders */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         <div className="lg:col-span-5 bg-white rounded-2xl border border-[#E2E8F0] p-4 sm:p-5">
@@ -645,38 +747,30 @@ export function ProfileView({
             <div className="flex items-center gap-2">
               <ShoppingBag className="w-4 h-4 text-[#009B9E]" aria-hidden="true" />
               <h2 className="text-sm font-bold text-[#132238]">
-                My Orders ({orders.length})
+                My Orders ({myOrders.length})
               </h2>
             </div>
-            <button
-              type="button"
-              onClick={() => void loadMyOrders()}
-              disabled={ordersLoading}
-              className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-[#E2E8F0] text-xs font-semibold text-[#132238] hover:border-[#009B9E] cursor-pointer disabled:opacity-60"
-            >
-              <RefreshCw
-                className={`w-3.5 h-3.5 ${ordersLoading ? "animate-spin" : ""}`}
-              />
-              <span>Refresh</span>
-            </button>
+            <span className="text-[11px] font-semibold text-[#007F82] bg-[#E6F6F6] border border-[#009B9E]/20 rounded-md px-2 py-0.5">
+              Live Sync
+            </span>
           </div>
 
-          {ordersLoading ? (
+          {myOrdersLoading ? (
             <div className="py-8 text-center">
               <Loader2 className="w-5 h-5 animate-spin text-[#009B9E] mx-auto" />
             </div>
-          ) : orders.length === 0 ? (
+          ) : myOrders.length === 0 ? (
             <div className="rounded-xl border border-dashed border-[#CBD5E1] px-4 py-8 text-center space-y-1">
               <p className="text-sm font-semibold text-[#132238]">
-                No orders matched yet
+                No orders yet
               </p>
               <p className="text-xs text-slate-500">
-                Orders placed from this account, email, phone, or device will appear here.
+                Orders placed while signed in to this account appear here automatically across devices.
               </p>
             </div>
           ) : (
             <div className="space-y-3">
-              {orders.map((order) => (
+              {myOrders.map((order) => (
                 <div
                   key={order.orderId}
                   className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 space-y-2"
