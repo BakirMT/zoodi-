@@ -70,6 +70,8 @@ export const DEFAULT_STOREFRONT_SETTINGS: StorefrontSettings = {
   return_policy_days: "7",
   store_location: "Mannarkkad, Kerala",
   color_palette: "",
+  EVENTS_DATA: "[]",
+  COUPONS_DATA: "[]",
 };
 
 function toCsvSetting(raw: unknown, fallbackCsv: string): string {
@@ -208,6 +210,18 @@ export function normalizeStorefrontSettings(
       cleanString(source.store_location) ||
       DEFAULT_STOREFRONT_SETTINGS.store_location,
     color_palette: cleanString(source.color_palette),
+    EVENTS_DATA:
+      source.EVENTS_DATA !== undefined && source.EVENTS_DATA !== null
+        ? typeof source.EVENTS_DATA === "string"
+          ? source.EVENTS_DATA.trim() || "[]"
+          : JSON.stringify(source.EVENTS_DATA)
+        : DEFAULT_STOREFRONT_SETTINGS.EVENTS_DATA,
+    COUPONS_DATA:
+      source.COUPONS_DATA !== undefined && source.COUPONS_DATA !== null
+        ? typeof source.COUPONS_DATA === "string"
+          ? source.COUPONS_DATA.trim() || "[]"
+          : JSON.stringify(source.COUPONS_DATA)
+        : DEFAULT_STOREFRONT_SETTINGS.COUPONS_DATA,
   };
 }
 

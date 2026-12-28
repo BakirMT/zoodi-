@@ -6,6 +6,7 @@ import type {
   ApiSingleResponse,
   CartItem,
   CustomerDetails,
+  EventOffer,
   OrderRecord,
   OrderStatus,
   PaymentMethod,
@@ -15,6 +16,7 @@ import type {
   StorefrontSettings,
 } from "../types";
 import { normalizeOrderRecord } from "../utils/adminUtils";
+import { resolveProductPricing } from "../utils/offersUtils";
 import {
   formatCartItemVariant,
   formatTagsCsv,
@@ -252,6 +254,30 @@ export async function updateProductFashionTaxonomy(
   });
 }
 
+/**
+ * Updates a product's Event ID and Event Price cells in Google Sheets.
+ * Explicitly sends empty strings "" when cleared so Google Sheets empties the cells cleanly.
+ */
+export async function updateProductEvent(
+  productId: string,
+  eventId: string,
+  eventPrice: number | string
+): Promise<{ status: string; message?: string }> {
+  const cleanedId = eventId.trim();
+  const cleanedPrice =
+    cleanedId && eventPrice !== "" && Number(eventPrice) > 0
+      ? Number(eventPrice)
+      : "";
+  return postToSheet({
+    action: "updateProduct",
+    id: productId.trim(),
+    updates: {
+      "Event ID": cleanedId,
+      "Event Price": cleanedPrice,
+    },
+  });
+}
+
 export async function fetchOrders(signal?: AbortSignal): Promise<OrderRecord[]> {
   const url = `${CONFIG.SCRIPT_URL}?action=orders&key=${encodeURIComponent(CONFIG.API_KEY)}`;
   const response = await fetch(url, {
@@ -276,6 +302,9 @@ export interface CreateOrderOptions {
   deliveryCharge?: number;
   paymentMethod?: PaymentMethod;
   paymentStatus?: PaymentStatus;
+  events?: EventOffer[];
+  couponCode?: string;
+  couponDiscount?: number;
 }
 
 export async function createOrder(
@@ -284,20 +313,29 @@ export async function createOrder(
   total: number,
   options?: CreateOrderOptions
 ): Promise<string> {
+  const events = options?.events ?? [];
   const serializedItems = items.map((item) => {
     const size = (item.selectedSize ?? "").trim();
     const color = (item.selectedColor ?? "").trim();
     const variant = formatCartItemVariant(item);
+    const pricing = resolveProductPricing(item.product, events);
+    const unitPrice =
+      item.unitPriceOverride !== undefined && item.unitPriceOverride > 0
+        ? item.unitPriceOverride
+        : pricing.sellingPrice ?? item.product.effectivePrice ?? 0;
+    const eventTitle =
+      item.eventTitle?.trim() || pricing.activeEvent?.title || "";
     return {
       id: item.product.id,
       name: variant
         ? `${item.product.name} - ${variant}`
         : item.product.name,
       qty: item.quantity,
-      price: item.product.effectivePrice ?? 0,
+      price: unitPrice,
       size,
       color,
       variant,
+      ...(eventTitle ? { eventTitle } : {}),
     };
   });
 
@@ -317,6 +355,12 @@ export async function createOrder(
     deliveryCharge: options?.deliveryCharge ?? 0,
     paymentMethod: options?.paymentMethod ?? "COD",
     paymentStatus: options?.paymentStatus ?? "Pending",
+    ...(options?.couponCode?.trim()
+      ? {
+          couponCode: options.couponCode.trim().toUpperCase(),
+          couponDiscount: Math.max(0, options.couponDiscount ?? 0),
+        }
+      : {}),
     items: serializedItems,
     total,
   });

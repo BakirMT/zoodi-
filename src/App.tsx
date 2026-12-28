@@ -32,12 +32,11 @@ import { Header } from "./components/Header";
 import { HeroBanner } from "./components/HeroBanner";
 import { PolicyModal, type PolicyModalType } from "./components/PolicyModal";
 import { ProductCard, ProductCardSkeleton } from "./components/ProductCard";
-import {
-  ProductDetailView,
-  type SelectedVariant,
-} from "./components/ProductDetailView";
+import { ProductDetailView, type SelectedVariant } from "./components/ProductDetailView";
 import { ProfileView } from "./components/ProfileView";
+import { SpecialOffersView } from "./components/SpecialOffersView";
 import { Toast } from "./components/Toast";
+import { WhatsAppIcon } from "./components/WhatsAppIcon";
 import {
   loadSavedAddresses,
   removeSavedAddress,
@@ -65,8 +64,16 @@ import type {
 } from "./types";
 import { buildProfileStorageKey, isAdminRoute } from "./utils/authUtils";
 import {
+  SPECIAL_OFFERS_CATEGORY,
+  buildWhatsAppSupportUrl,
+  calculateEventSubtotal,
+  filterSpecialOfferProducts,
+  parseCouponsData,
+  parseEventsData,
+  resolveProductPricing,
+} from "./utils/offersUtils";
+import {
   applyCatalogFilters,
-  calculateCartTotals,
   filterPublishedProducts,
   getCartLineKey,
   getPopulatedHomepageSections,
@@ -421,11 +428,29 @@ export default function App() {
     [user?.uid, savedAddresses]
   );
 
-  const cartTotals = useMemo(() => calculateCartTotals(cart), [cart]);
+  const events = useMemo(
+    () => parseEventsData(settings.EVENTS_DATA),
+    [settings.EVENTS_DATA]
+  );
+
+  const coupons = useMemo(
+    () => parseCouponsData(settings.COUPONS_DATA),
+    [settings.COUPONS_DATA]
+  );
+
+  const cartTotals = useMemo(
+    () => calculateEventSubtotal(cart, events),
+    [cart, events]
+  );
 
   const publishedProducts = useMemo(
     () => filterPublishedProducts(products),
     [products]
+  );
+
+  const offerCount = useMemo(
+    () => filterSpecialOfferProducts(publishedProducts, events).length,
+    [publishedProducts, events]
   );
 
   const populatedHomepageSections = useMemo(
@@ -518,12 +543,19 @@ export default function App() {
         (product.colors.length > 0 ? product.colors[0] : undefined);
       const selectedOption =
         variant?.selectedOption ?? selectedSize ?? product.sizes[0];
+      const pricing = resolveProductPricing(product, events);
       const nextItem: CartItem = {
         product,
         quantity: 1,
         selectedOption,
         selectedSize,
         selectedColor,
+        ...(pricing.isEventOffer && pricing.sellingPrice !== null
+          ? {
+              unitPriceOverride: pricing.sellingPrice,
+              eventTitle: pricing.activeEvent?.title,
+            }
+          : {}),
       };
       const targetKey = getCartLineKey(nextItem);
 
@@ -541,7 +573,7 @@ export default function App() {
       });
       showToast("success", `Added ${product.name} to cart`);
     },
-    [showToast]
+    [events, showToast]
   );
 
   const handleUpdateQty = useCallback((lineKey: string, delta: number) => {
@@ -863,11 +895,14 @@ export default function App() {
             <CategoryBar
               selectedCategory={selectedCategory}
               settings={settings}
+              offerCount={offerCount}
               onSelectCategory={handleSelectCategory}
             />
 
             {/* 3-Level Category Drill-Down (e.g., Fashion) or Flat Perfume Filters */}
-            {!loading && selectedCategory !== "All" && (
+            {!loading &&
+              selectedCategory !== "All" &&
+              selectedCategory !== SPECIAL_OFFERS_CATEGORY && (
               <CategoryDrillDown
                 selectedCategory={selectedCategory}
                 selectedFashionSection={selectedFashionSection}
@@ -938,6 +973,14 @@ export default function App() {
                     New arrivals are being prepared and will appear here as soon as they are published.
                   </p>
                 </div>
+              ) : selectedCategory === SPECIAL_OFFERS_CATEGORY ? (
+                <SpecialOffersView
+                  products={publishedProducts}
+                  events={events}
+                  onBackToAll={() => handleSelectCategory("All")}
+                  onOpenProduct={(p) => setSelectedProduct(p)}
+                  onQuickAdd={(p) => handleAddToCart(p)}
+                />
               ) : isFilteringHome ? (
                 <section aria-label="Filtered products" className="space-y-3">
                   <div className="flex items-baseline justify-between gap-2">
@@ -1155,6 +1198,7 @@ export default function App() {
                         <ProductCard
                           key={product.id}
                           product={product}
+                          events={events}
                           onOpen={(p) => setSelectedProduct(p)}
                           onQuickAdd={(p) => handleAddToCart(p)}
                         />
@@ -1194,6 +1238,7 @@ export default function App() {
                             <ProductCard
                               key={`${section.slug}-${product.id}`}
                               product={product}
+                              events={events}
                               onOpen={(p) => setSelectedProduct(p)}
                               onQuickAdd={(p) => handleAddToCart(p)}
                             />
@@ -1227,6 +1272,7 @@ export default function App() {
                         <ProductCard
                           key={product.id}
                           product={product}
+                          events={events}
                           onOpen={(p) => setSelectedProduct(p)}
                           onQuickAdd={(p) => handleAddToCart(p)}
                         />
@@ -1290,6 +1336,8 @@ export default function App() {
           <CartDrawer
             items={cart}
             settings={settings}
+            events={events}
+            coupons={coupons}
             initialCustomerDetails={customerDetails}
             userEmail={user?.email ?? ""}
             savedAddresses={savedAddresses}
@@ -1315,6 +1363,7 @@ export default function App() {
             favorites={favorites}
             localOrderIds={localOrderIds}
             products={publishedProducts}
+            settings={settings}
             onSaveDetails={handleSaveCustomerDetails}
             onSaveAddress={handleSaveAddress}
             onDeleteAddress={handleDeleteAddress}
@@ -1384,6 +1433,14 @@ export default function App() {
               >
                 Privacy Policy
               </button>
+              <button
+                type="button"
+                data-testid="footer-link-terms"
+                onClick={() => setActivePolicyModal("terms")}
+                className="hover:text-[#007F82] transition cursor-pointer"
+              >
+                Terms &amp; Conditions
+              </button>
             </nav>
             <p className="text-[11px] text-slate-500">
               &copy; {new Date().getFullYear()} ZOODI Collection &bull;{" "}
@@ -1391,6 +1448,21 @@ export default function App() {
             </p>
           </div>
         </footer>
+      )}
+
+      {/* Floating WhatsApp Direct Support button (hidden on /admin) */}
+      {activeView !== "admin" && (
+        <a
+          data-testid="floating-whatsapp-btn"
+          href={buildWhatsAppSupportUrl(settings)}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="Chat with ZOODI Collection support on WhatsApp"
+          title="WhatsApp Support"
+          className="fixed bottom-20 right-4 md:bottom-6 md:right-6 z-40 w-12 h-12 rounded-full bg-[#25D366] hover:bg-[#1FB858] text-white shadow-lg shadow-[#25D366]/30 flex items-center justify-center transition hover:scale-105 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#132238] focus-visible:ring-offset-2"
+        >
+          <WhatsAppIcon className="w-6 h-6" />
+        </a>
       )}
 
       <BottomNav
@@ -1404,22 +1476,35 @@ export default function App() {
         <ProductDetailView
           product={selectedProduct}
           settings={settings}
+          events={events}
+          allProducts={publishedProducts}
           isFavorite={favorites.includes(selectedProduct.id)}
           onClose={() => {
             setDirectBuyItem(null);
             setSelectedProduct(null);
           }}
+          onSelectProduct={(p) => {
+            setDirectBuyItem(null);
+            setSelectedProduct(p);
+          }}
           onToggleFavorite={handleToggleFavorite}
           onAddToCart={handleAddToCart}
-          onBuyNow={(product, variant) =>
+          onBuyNow={(product, variant) => {
+            const pricing = resolveProductPricing(product, events);
             setDirectBuyItem({
               product,
               quantity: 1,
               selectedOption: variant?.selectedOption ?? product.sizes[0],
               selectedSize: variant?.selectedSize ?? product.sizes[0],
               selectedColor: variant?.selectedColor ?? product.colors[0],
-            })
-          }
+              ...(pricing.isEventOffer && pricing.sellingPrice !== null
+                ? {
+                    unitPriceOverride: pricing.sellingPrice,
+                    eventTitle: pricing.activeEvent?.title,
+                  }
+                : {}),
+            });
+          }}
           onShare={(p) => void handleShareProduct(p)}
         />
       )}
@@ -1429,6 +1514,8 @@ export default function App() {
         mode="direct"
         items={directBuyItem ? [directBuyItem] : []}
         settings={settings}
+        events={events}
+        coupons={coupons}
         initialCustomerDetails={customerDetails}
         userEmail={user?.email ?? ""}
         savedAddresses={savedAddresses}

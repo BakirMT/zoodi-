@@ -12,32 +12,38 @@ import {
   Heart,
   Loader2,
   LogOut,
+  Printer,
   RefreshCw,
   ShieldCheck,
   ShoppingBag,
   Truck,
+  Undo2,
   User as UserIcon,
+  XCircle,
 } from "lucide-react";
 import { isAdminUser } from "../config";
 import { auth, googleProvider } from "../firebase";
-import { fetchOrders } from "../services/api";
+import { fetchOrders, updateOrderStatus } from "../services/api";
 import type {
   CustomerDetails,
   OrderRecord,
   OrderStatus,
   Product,
   SavedAddress,
+  StorefrontSettings,
 } from "../types";
 import {
   filterCustomerOrders,
   getUserInitials,
   mapFirebaseAuthError,
 } from "../utils/authUtils";
+import { buildWhatsAppSupportUrl } from "../utils/offersUtils";
 import { formatINR } from "../utils/productUtils";
 import { InstallAppCard } from "./InstallAppCard";
 import { NotificationOptInCard } from "./NotificationOptInCard";
 import { ProductVisual } from "./ProductVisual";
 import { SavedAddressesManager } from "./SavedAddressesManager";
+import { WhatsAppIcon } from "./WhatsAppIcon";
 
 interface ProfileViewProps {
   user: User | null;
@@ -47,6 +53,7 @@ interface ProfileViewProps {
   favorites: string[];
   localOrderIds: string[];
   products: Product[];
+  settings?: StorefrontSettings;
   onSaveDetails: (details: CustomerDetails) => void;
   onSaveAddress: (
     address: Omit<SavedAddress, "id" | "updatedAt"> & { id?: string }
@@ -72,6 +79,116 @@ const ORDER_STATUS_BADGE: Record<OrderStatus, string> = {
   Returned: "bg-slate-100 text-slate-700 border-slate-300",
 };
 
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function printOrderInvoice(
+  order: OrderRecord,
+  settings?: StorefrontSettings
+): void {
+  const storeLocation = settings?.store_location || "Mannarkkad, Kerala";
+  const supportWa = settings?.support_whatsapp || "";
+  const supportEmail = settings?.support_email || "";
+  const deliveryText =
+    order.deliveryCharge > 0 ? formatINR(order.deliveryCharge) : "FREE";
+
+  const html = `<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Invoice ${escapeHtml(order.orderId)} - ZOODI Collection</title>
+    <style>
+      body { font-family: Arial, sans-serif; color: #132238; padding: 32px; max-width: 720px; margin: 0 auto; }
+      .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #009B9E; padding-bottom: 16px; margin-bottom: 24px; }
+      .brand { font-size: 24px; font-weight: 800; letter-spacing: 0.04em; color: #009B9E; }
+      .sub { font-size: 12px; color: #475569; margin-top: 4px; }
+      .box { background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 10px; padding: 14px 16px; margin-bottom: 18px; font-size: 13px; line-height: 1.5; }
+      table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
+      th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid #E2E8F0; }
+      th { background: #F1F5F9; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: #475569; }
+      .totals { margin-top: 16px; width: 260px; margin-left: auto; font-size: 13px; }
+      .totals div { display: flex; justify-content: space-between; padding: 4px 0; }
+      .grand { font-size: 16px; font-weight: 800; border-top: 2px solid #132238; padding-top: 8px; margin-top: 6px; }
+      .footer { margin-top: 32px; text-align: center; font-size: 11px; color: #64748B; }
+    </style>
+  </head>
+  <body>
+    <div class="header">
+      <div>
+        <div class="brand">ZOODI COLLECTION</div>
+        <div class="sub">${escapeHtml(storeLocation)}${supportEmail ? ` • ${escapeHtml(supportEmail)}` : ""}${supportWa ? ` • +${escapeHtml(supportWa.replace(/\D/g, ""))}` : ""}</div>
+      </div>
+      <div style="text-align:right;font-size:13px;">
+        <div style="font-weight:800;font-size:16px;">INVOICE</div>
+        <div>Order ID: <strong>${escapeHtml(order.orderId)}</strong></div>
+        <div>Date: ${escapeHtml(order.date || "—")}</div>
+        <div>Status: ${escapeHtml(order.status)}</div>
+      </div>
+    </div>
+    <div class="box">
+      <strong>Customer &amp; Delivery Address</strong><br/>
+      ${escapeHtml(order.customerName || "Customer")}<br/>
+      Phone: ${escapeHtml(order.phone || "—")}${order.customerEmail ? ` • Email: ${escapeHtml(order.customerEmail)}` : ""}<br/>
+      ${escapeHtml(order.address || "—")}${order.pinCode ? ` - ${escapeHtml(order.pinCode)}` : ""}
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th>Items Ordered</th>
+          <th style="text-align:right;">Payment</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>${escapeHtml(order.itemsSummary || "Order items")}</td>
+          <td style="text-align:right;">${escapeHtml(order.paymentMethod || "COD")} (${escapeHtml(order.paymentStatus)})</td>
+        </tr>
+      </tbody>
+    </table>
+    <div class="totals">
+      <div><span>Delivery Charge</span><strong>${escapeHtml(deliveryText)}</strong></div>
+      <div class="grand"><span>Grand Total</span><span>${escapeHtml(formatINR(order.total))}</span></div>
+    </div>
+    <div class="footer">Thank you for shopping with ZOODI Collection!</div>
+  </body>
+</html>`;
+
+  const iframe = document.createElement("iframe");
+  iframe.style.position = "fixed";
+  iframe.style.right = "0";
+  iframe.style.bottom = "0";
+  iframe.style.width = "0";
+  iframe.style.height = "0";
+  iframe.style.border = "0";
+  iframe.setAttribute("aria-hidden", "true");
+  document.body.appendChild(iframe);
+
+  const doc = iframe.contentDocument || iframe.contentWindow?.document;
+  if (doc) {
+    doc.open();
+    doc.write(html);
+    doc.close();
+    window.setTimeout(() => {
+      try {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+      } finally {
+        window.setTimeout(() => {
+          iframe.remove();
+        }, 1200);
+      }
+    }, 150);
+  } else {
+    iframe.remove();
+  }
+}
+
 export function ProfileView({
   user,
   authReady,
@@ -80,6 +197,7 @@ export function ProfileView({
   favorites,
   localOrderIds,
   products,
+  settings,
   onSaveDetails,
   onSaveAddress,
   onDeleteAddress,
@@ -98,6 +216,9 @@ export function ProfileView({
 
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [ordersLoading, setOrdersLoading] = useState(false);
+  const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
+  const [confirmReturnId, setConfirmReturnId] = useState<string | null>(null);
+  const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
 
   const loadMyOrders = useCallback(async () => {
     if (!user) return;
@@ -197,6 +318,44 @@ export function ProfileView({
       onNotify("info", "Signed out of your account");
     } catch (err) {
       onNotify("error", mapFirebaseAuthError(err));
+    }
+  };
+
+  const handleCancelOrder = async (orderId: string) => {
+    setUpdatingOrderId(orderId);
+    try {
+      await updateOrderStatus(orderId, "Cancelled");
+      setOrders((prev) =>
+        prev.map((o) => (o.orderId === orderId ? { ...o, status: "Cancelled" } : o))
+      );
+      setConfirmCancelId(null);
+      onNotify("success", `Order ${orderId} cancelled.`);
+    } catch (err) {
+      onNotify(
+        "error",
+        err instanceof Error ? err.message : "Could not cancel order."
+      );
+    } finally {
+      setUpdatingOrderId(null);
+    }
+  };
+
+  const handleRequestReturn = async (orderId: string) => {
+    setUpdatingOrderId(orderId);
+    try {
+      await updateOrderStatus(orderId, "Returned");
+      setOrders((prev) =>
+        prev.map((o) => (o.orderId === orderId ? { ...o, status: "Returned" } : o))
+      );
+      setConfirmReturnId(null);
+      onNotify("success", `Return/exchange requested for ${orderId}.`);
+    } catch (err) {
+      onNotify(
+        "error",
+        err instanceof Error ? err.message : "Could not request return."
+      );
+    } finally {
+      setUpdatingOrderId(null);
     }
   };
 
@@ -576,6 +735,113 @@ export function ProfileView({
                     <span className="text-sm font-extrabold text-[#132238] tabular-nums">
                       {formatINR(order.total)}
                     </span>
+                  </div>
+
+                  {/* Customer Order Actions */}
+                  <div className="pt-2 border-t border-[#E2E8F0] space-y-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        data-testid={`print-invoice-btn-${order.orderId}`}
+                        onClick={() => printOrderInvoice(order, settings)}
+                        className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-[#CBD5E1] bg-white hover:border-[#009B9E] text-[11px] font-semibold text-[#132238] cursor-pointer"
+                      >
+                        <Printer className="w-3.5 h-3.5 text-[#009B9E]" aria-hidden="true" />
+                        <span>Print / Save Invoice</span>
+                      </button>
+
+                      {order.status === "Pending" && confirmCancelId !== order.orderId && (
+                        <button
+                          type="button"
+                          data-testid={`cancel-order-btn-${order.orderId}`}
+                          onClick={() => {
+                            setConfirmCancelId(order.orderId);
+                            setConfirmReturnId(null);
+                          }}
+                          className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-[11px] font-semibold text-[#E11D5A] cursor-pointer"
+                        >
+                          <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Cancel Order</span>
+                        </button>
+                      )}
+
+                      {order.status === "Delivered" && confirmReturnId !== order.orderId && (
+                        <button
+                          type="button"
+                          data-testid={`return-order-btn-${order.orderId}`}
+                          onClick={() => {
+                            setConfirmReturnId(order.orderId);
+                            setConfirmCancelId(null);
+                          }}
+                          className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-[11px] font-semibold text-amber-800 cursor-pointer"
+                        >
+                          <Undo2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Request Return / Exchange</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {confirmCancelId === order.orderId && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-rose-50 border border-rose-200 px-3 py-2 text-xs">
+                        <span className="font-semibold text-[#9F1239]">
+                          Cancel order {order.orderId}?
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={updatingOrderId === order.orderId}
+                            onClick={() => void handleCancelOrder(order.orderId)}
+                            className="h-7 px-2.5 rounded-md bg-[#E11D5A] hover:bg-[#BE123C] text-white font-bold text-[11px] cursor-pointer disabled:opacity-60"
+                          >
+                            {updatingOrderId === order.orderId ? "Cancelling..." : "Yes, Cancel"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmCancelId(null)}
+                            className="h-7 px-2.5 rounded-md bg-white border border-[#CBD5E1] text-slate-700 font-semibold text-[11px] cursor-pointer"
+                          >
+                            Keep
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {confirmReturnId === order.orderId && (
+                      <div className="space-y-2 rounded-lg bg-amber-50 border border-amber-200 px-3 py-2.5 text-xs">
+                        <p className="font-semibold text-amber-900">
+                          Need a return or size exchange for {order.orderId}?
+                        </p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <a
+                            href={buildWhatsAppSupportUrl(
+                              { support_whatsapp: settings?.support_whatsapp ?? "" },
+                              `Hi ZOODI Collection! I'd like to request a return / exchange for Order ID: ${order.orderId} (${order.itemsSummary}).`
+                            )}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md bg-[#009B9E] hover:bg-[#007F82] text-white font-bold text-[11px]"
+                          >
+                            <WhatsAppIcon className="w-3 h-3" />
+                            <span>Chat on WhatsApp</span>
+                          </a>
+                          <button
+                            type="button"
+                            disabled={updatingOrderId === order.orderId}
+                            onClick={() => void handleRequestReturn(order.orderId)}
+                            className="h-7 px-2.5 rounded-md bg-amber-700 hover:bg-amber-800 text-white font-bold text-[11px] cursor-pointer disabled:opacity-60"
+                          >
+                            {updatingOrderId === order.orderId ? "Updating..." : "Mark Return Requested"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmReturnId(null)}
+                            className="h-7 px-2.5 rounded-md bg-white border border-[#CBD5E1] text-slate-700 font-semibold text-[11px] cursor-pointer"
+                          >
+                            Close
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
               ))}

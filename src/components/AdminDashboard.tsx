@@ -11,6 +11,7 @@ import {
   Package,
   ShieldAlert,
   ShoppingBag,
+  Sparkles,
 } from "lucide-react";
 import { CONFIG, isAdminUser } from "../config";
 import { auth, googleProvider } from "../firebase";
@@ -26,6 +27,7 @@ import type {
 import { mapFirebaseAuthError } from "../utils/authUtils";
 import { NotificationOptInCard } from "./NotificationOptInCard";
 import { AdminAnalyticsTab } from "./admin/AdminAnalyticsTab";
+import { AdminEventsTab } from "./admin/AdminEventsTab";
 import { AdminOrdersTab } from "./admin/AdminOrdersTab";
 import { AdminProductEditorTab } from "./admin/AdminProductEditorTab";
 import { AdminStorefrontTab } from "./admin/AdminStorefrontTab";
@@ -387,11 +389,11 @@ export function AdminDashboard({
         </div>
       </div>
 
-      {/* 4 Clean Admin Tabs */}
+      {/* 5 Clean Admin Tabs */}
       <div
         role="tablist"
         aria-label="Admin sections"
-        className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1 bg-slate-100 rounded-2xl border border-[#E2E8F0]"
+        className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 p-1 bg-slate-100 rounded-2xl border border-[#E2E8F0]"
       >
         <button
           role="tab"
@@ -421,6 +423,22 @@ export function AdminDashboard({
         >
           <Package className="w-4 h-4 shrink-0" />
           <span>Products</span>
+        </button>
+
+        <button
+          role="tab"
+          type="button"
+          aria-selected={activeTab === "events"}
+          onClick={() => setActiveTab("events")}
+          data-testid="admin-tab-events"
+          className={`h-10 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap px-2 ${
+            activeTab === "events"
+              ? "bg-[#E11D5A] text-white shadow-xs"
+              : "text-slate-600 hover:text-[#132238]"
+          }`}
+        >
+          <Sparkles className="w-4 h-4 shrink-0" />
+          <span>Events &amp; Offers</span>
         </button>
 
         <button
@@ -480,6 +498,20 @@ export function AdminDashboard({
           }}
           onSaveSettings={onSaveSettings}
           onPatchProductLocal={handlePatchAdminProductLocal}
+          onNotify={onNotify}
+        />
+      )}
+
+      {activeTab === "events" && (
+        <AdminEventsTab
+          products={adminProducts}
+          settings={settings}
+          onSaveSettings={onSaveSettings}
+          onPatchProductLocal={handlePatchAdminProductLocal}
+          onProductsChanged={async () => {
+            await loadAdminCatalog({ silent: true });
+            onStorefrontDataChanged();
+          }}
           onNotify={onNotify}
         />
       )}

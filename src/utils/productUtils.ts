@@ -38,6 +38,10 @@ const BASE_META_FIELDS = new Set([
   "tags",
   "tag",
   "description",
+  "event id",
+  "eventid",
+  "event price",
+  "eventprice",
 ]);
 
 export const HOMEPAGE_SECTION_TAGS = [
@@ -371,6 +375,13 @@ export function normalizeProduct(
     )
   );
 
+  const eventId = getRawFieldCaseInsensitive(raw, "Event ID", "EventID");
+  const rawEventPrice = toFiniteNumber(
+    getRawFieldCaseInsensitive(raw, "Event Price", "EventPrice")
+  );
+  const eventPrice =
+    rawEventPrice !== null && rawEventPrice > 0 ? rawEventPrice : null;
+
   const description = toCleanString(raw["Description"]);
 
   return {
@@ -392,6 +403,8 @@ export function normalizeProduct(
     discountPrice,
     effectivePrice,
     discountPercent,
+    eventId,
+    eventPrice,
     stockQuantity,
     status,
     inStock,
@@ -808,8 +821,12 @@ export function calculateCartTotals(items: CartItem[]): {
 
   for (const item of items) {
     itemCount += item.quantity;
-    if (item.product.effectivePrice !== null) {
-      subtotal += item.product.effectivePrice * item.quantity;
+    const unit =
+      item.unitPriceOverride !== undefined && item.unitPriceOverride > 0
+        ? item.unitPriceOverride
+        : item.product.effectivePrice;
+    if (unit !== null) {
+      subtotal += unit * item.quantity;
     } else {
       hasUnpricedItems = true;
     }
@@ -858,6 +875,8 @@ export interface WhatsAppOrderExtras {
   paymentMethod?: string;
   grandTotal?: number;
   supportWhatsApp?: string;
+  couponCode?: string;
+  couponDiscount?: number;
 }
 
 export function buildWhatsAppOrderUrl(
@@ -868,7 +887,10 @@ export function buildWhatsAppOrderUrl(
 ): string {
   const totals = calculateCartTotals(items);
   const deliveryCharge = extras?.deliveryCharge ?? 0;
-  const grandTotal = extras?.grandTotal ?? totals.subtotal + deliveryCharge;
+  const couponDiscount = Math.max(0, extras?.couponDiscount ?? 0);
+  const grandTotal =
+    extras?.grandTotal ??
+    Math.max(0, totals.subtotal - couponDiscount) + deliveryCharge;
   const waNumber = (extras?.supportWhatsApp || CONFIG.WHATSAPP_NUMBER).replace(/\D/g, "") || CONFIG.WHATSAPP_NUMBER;
 
   const lines: string[] = [
@@ -879,10 +901,14 @@ export function buildWhatsAppOrderUrl(
 
   if (items.length === 1) {
     const item = items[0];
-    const unit = item.product.effectivePrice;
+    const unit =
+      item.unitPriceOverride !== undefined && item.unitPriceOverride > 0
+        ? item.unitPriceOverride
+        : item.product.effectivePrice;
     const variant = formatCartItemVariant(item);
     lines.push(
       `Product: ${item.product.name} (${item.product.id})`,
+      ...(item.eventTitle ? [`Offer Event: ${item.eventTitle}`] : []),
       ...(item.selectedSize ? [`Size: ${item.selectedSize}`] : []),
       ...(item.selectedColor ? [`Color: ${item.selectedColor}`] : []),
       ...(!item.selectedSize && !item.selectedColor
@@ -893,10 +919,14 @@ export function buildWhatsAppOrderUrl(
     );
   } else {
     items.forEach((item, index) => {
-      const unit = item.product.effectivePrice;
+      const unit =
+        item.unitPriceOverride !== undefined && item.unitPriceOverride > 0
+          ? item.unitPriceOverride
+          : item.product.effectivePrice;
       const variant = formatCartItemVariant(item);
       lines.push(
         `Product ${index + 1}: ${item.product.name} (${item.product.id})`,
+        ...(item.eventTitle ? [`Offer Event: ${item.eventTitle}`] : []),
         ...(item.selectedSize ? [`Size: ${item.selectedSize}`] : []),
         ...(item.selectedColor ? [`Color: ${item.selectedColor}`] : []),
         ...(!item.selectedSize && !item.selectedColor
@@ -912,6 +942,9 @@ export function buildWhatsAppOrderUrl(
   lines.push(
     "",
     `Items Subtotal: ${formatINR(totals.subtotal)}`,
+    ...(extras?.couponCode && couponDiscount > 0
+      ? [`Promo Code (${extras.couponCode}): -${formatINR(couponDiscount)}`]
+      : []),
     `Delivery Charge: ${deliveryCharge === 0 ? "FREE" : formatINR(deliveryCharge)}`,
     `Payment Method: ${extras?.paymentMethod || "COD"}`,
     `Grand Total: ${formatINR(grandTotal)}`,

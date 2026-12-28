@@ -1,11 +1,16 @@
 import { useEffect } from "react";
-import { Mail, MapPin, ShieldCheck, Truck, Undo2, X } from "lucide-react";
+import { FileText, Mail, MapPin, ShieldCheck, Truck, Undo2, X } from "lucide-react";
 import { CONFIG } from "../config";
 import type { StorefrontSettings } from "../types";
 import { isSettingTrue } from "../utils/settingsUtils";
 import { WhatsAppIcon } from "./WhatsAppIcon";
 
-export type PolicyModalType = "contact" | "shipping" | "returns" | "privacy";
+export type PolicyModalType =
+  | "contact"
+  | "shipping"
+  | "returns"
+  | "privacy"
+  | "terms";
 
 interface PolicyModalProps {
   type: PolicyModalType | null;
@@ -64,6 +69,11 @@ export function PolicyModal({ type, settings, onClose }: PolicyModalProps) {
       title: "Privacy Policy",
       icon: ShieldCheck,
       subtitle: "How ZOODI Collection handles your account and order information.",
+    },
+    terms: {
+      title: "Terms & Conditions",
+      icon: FileText,
+      subtitle: "Store policies for ordering, pricing, offers, and delivery.",
     },
   };
 
@@ -270,6 +280,51 @@ export function PolicyModal({ type, settings, onClose }: PolicyModalProps) {
                 <li>
                   <strong>No Data Selling:</strong> We never sell or rent your
                   personal information to third parties.
+                </li>
+              </ul>
+            </div>
+          )}
+
+          {type === "terms" && (
+            <div className="space-y-3">
+              <p>
+                By placing an order with{" "}
+                <strong className="text-[#132238]">ZOODI Collection</strong>{" "}
+                ({location}), you agree to the following store terms:
+              </p>
+              <ul className="space-y-2 list-disc pl-5 text-xs sm:text-sm">
+                <li>
+                  <strong>Product Availability &amp; Pricing:</strong> Prices are
+                  listed in INR (₹). Festival or event offers apply only while
+                  the linked event is active and before its end date.
+                </li>
+                <li>
+                  <strong>Promo &amp; Coupon Codes:</strong> Only one coupon code
+                  may be applied per order and minimum order requirements must
+                  be met.
+                </li>
+                <li>
+                  <strong>Order Confirmation:</strong> Orders are confirmed once
+                  verified by our team on WhatsApp. We reserve the right to
+                  cancel orders if an item sells out before dispatch.
+                </li>
+                <li>
+                  <strong>Cancellations &amp; Returns:</strong> Orders can be
+                  cancelled while status is <em>Pending</em>. Eligible returns or
+                  exchanges must be requested within{" "}
+                  <strong>{returnDays} days</strong> of delivery for unused
+                  items in original packaging.
+                </li>
+                <li>
+                  <strong>Support:</strong> Reach us on WhatsApp at{" "}
+                  <strong className="tabular-nums">+{waNumber}</strong>
+                  {email ? (
+                    <>
+                      {" "}
+                      or email <strong>{email}</strong>
+                    </>
+                  ) : null}{" "}
+                  for any order questions.
                 </li>
               </ul>
             </div>

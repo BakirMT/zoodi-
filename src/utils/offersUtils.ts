@@ -1,0 +1,485 @@
+import { CONFIG } from "../config";
+import type {
+  CartItem,
+  CouponCode,
+  EventOffer,
+  Product,
+  StorefrontSettings,
+} from "../types";
+
+export const SPECIAL_OFFERS_CATEGORY = "Special Offers";
+
+export type OfferSortOption =
+  | "highest_discount"
+  | "price_asc"
+  | "price_desc"
+  | "default";
+
+export interface ResolvedProductPricing {
+  sellingPrice: number | null;
+  originalPrice: number | null;
+  discountPercent: number;
+  hasOffer: boolean;
+  isEventOffer: boolean;
+  activeEvent: EventOffer | null;
+}
+
+export interface EventCountdown {
+  days: number;
+  hours: number;
+  minutes: number;
+  seconds: number;
+  expired: boolean;
+  label: string;
+}
+
+export interface CouponEvaluation {
+  valid: boolean;
+  coupon?: CouponCode;
+  discount: number;
+  error?: string;
+}
+
+export function parseEventsData(raw: unknown): EventOffer[] {
+  if (!raw) return [];
+  let parsed: unknown = raw;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(parsed)) return [];
+  const seen = new Set<string>();
+  const result: EventOffer[] = [];
+  for (const item of parsed) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    const id = String(obj.id ?? "").trim();
+    const title = String(obj.title ?? "").trim();
+    if (!id || !title || seen.has(id.toLowerCase())) continue;
+    seen.add(id.toLowerCase());
+    const endDate = String(obj.endDate ?? "").trim();
+    result.push({
+      id,
+      title,
+      badge: String(obj.badge ?? "").trim() || title,
+      bannerText: String(obj.bannerText ?? "").trim(),
+      ...(endDate ? { endDate } : {}),
+      active: Boolean(obj.active),
+    });
+  }
+  return result;
+}
+
+export function serializeEventsData(events: EventOffer[]): string {
+  const cleaned = events
+    .filter((e) => e.id.trim() && e.title.trim())
+    .map((e) => ({
+      id: e.id.trim(),
+      title: e.title.trim(),
+      badge: (e.badge || e.title).trim(),
+      bannerText: (e.bannerText || "").trim(),
+      ...(e.endDate?.trim() ? { endDate: e.endDate.trim() } : {}),
+      active: Boolean(e.active),
+    }));
+  return JSON.stringify(cleaned);
+}
+
+export function parseEventEndTimestamp(endDate?: string): number | null {
+  const cleaned = (endDate ?? "").trim();
+  if (!cleaned) return null;
+  // Date-only YYYY-MM-DD expires at end of that local day
+  if (/^\d{4}-\d{2}-\d{2}$/.test(cleaned)) {
+    const [y, m, d] = cleaned.split("-").map(Number);
+    const dt = new Date(y, m - 1, d, 23, 59, 59, 999);
+    const ts = dt.getTime();
+    return Number.isFinite(ts) ? ts : null;
+  }
+  const ts = Date.parse(cleaned);
+  return Number.isFinite(ts) ? ts : null;
+}
+
+export function isEventActiveNow(
+  event: EventOffer,
+  now: number = Date.now()
+): boolean {
+  if (!event.active) return false;
+  const endTs = parseEventEndTimestamp(event.endDate);
+  if (endTs !== null && endTs < now) return false;
+  return true;
+}
+
+export function getActiveEvents(
+  events: EventOffer[],
+  now: number = Date.now()
+): EventOffer[] {
+  return events.filter((event) => isEventActiveNow(event, now));
+}
+
+export function getEventCountdown(
+  endDate?: string,
+  now: number = Date.now()
+): EventCountdown | null {
+  const endTs = parseEventEndTimestamp(endDate);
+  if (endTs === null) return null;
+  const diffMs = endTs - now;
+  if (diffMs <= 0) {
+    return {
+      days: 0,
+      hours: 0,
+      minutes: 0,
+      seconds: 0,
+      expired: true,
+      label: "Ended",
+    };
+  }
+  const totalSeconds = Math.floor(diffMs / 1000);
+  const days = Math.floor(totalSeconds / 86400);
+  const hours = Math.floor((totalSeconds % 86400) / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const label =
+    days > 0
+      ? `${days}d ${pad(hours)}h ${pad(minutes)}m`
+      : `${pad(hours)}h ${pad(minutes)}m ${pad(seconds)}s`;
+  return { days, hours, minutes, seconds, expired: false, label };
+}
+
+export function resolveProductPricing(
+  product: Pick<
+    Product,
+    "price" | "discountPrice" | "effectivePrice" | "eventId" | "eventPrice"
+  >,
+  events: EventOffer[],
+  now: number = Date.now()
+): ResolvedProductPricing {
+  const eventId = (product.eventId || "").trim();
+  const eventPrice =
+    product.eventPrice !== null &&
+    product.eventPrice !== undefined &&
+    product.eventPrice > 0
+      ? product.eventPrice
+      : null;
+
+  const matchedEvent = eventId
+    ? getActiveEvents(events, now).find(
+        (ev) => ev.id.trim().toLowerCase() === eventId.toLowerCase()
+      ) ?? null
+    : null;
+
+  if (matchedEvent && eventPrice !== null) {
+    const compareBase =
+      product.price !== null && product.price > eventPrice
+        ? product.price
+        : product.discountPrice !== null && product.discountPrice > eventPrice
+          ? product.discountPrice
+          : null;
+    const pct =
+      compareBase !== null && compareBase > 0
+        ? Math.round(((compareBase - eventPrice) / compareBase) * 100)
+        : 0;
+    return {
+      sellingPrice: eventPrice,
+      originalPrice: compareBase,
+      discountPercent: Math.max(0, pct),
+      hasOffer: true,
+      isEventOffer: true,
+      activeEvent: matchedEvent,
+    };
+  }
+
+  const hasStandardDiscount =
+    product.price !== null &&
+    product.price > 0 &&
+    product.discountPrice !== null &&
+    product.discountPrice > 0 &&
+    product.discountPrice < product.price;
+
+  if (hasStandardDiscount && product.price !== null && product.discountPrice !== null) {
+    const pct = Math.round(
+      ((product.price - product.discountPrice) / product.price) * 100
+    );
+    return {
+      sellingPrice: product.discountPrice,
+      originalPrice: product.price,
+      discountPercent: Math.max(0, pct),
+      hasOffer: true,
+      isEventOffer: false,
+      activeEvent: null,
+    };
+  }
+
+  return {
+    sellingPrice: product.effectivePrice,
+    originalPrice: null,
+    discountPercent: 0,
+    hasOffer: false,
+    isEventOffer: false,
+    activeEvent: null,
+  };
+}
+
+export function getCartItemResolvedPrice(
+  item: CartItem,
+  events: EventOffer[],
+  now: number = Date.now()
+): ResolvedProductPricing {
+  return resolveProductPricing(item.product, events, now);
+}
+
+export function calculateEventSubtotal(
+  items: CartItem[],
+  events: EventOffer[],
+  now: number = Date.now()
+): { itemCount: number; subtotal: number } {
+  let itemCount = 0;
+  let subtotal = 0;
+  for (const item of items) {
+    itemCount += item.quantity;
+    const pricing = resolveProductPricing(item.product, events, now);
+    if (pricing.sellingPrice !== null && pricing.sellingPrice > 0) {
+      subtotal += pricing.sellingPrice * item.quantity;
+    }
+  }
+  return { itemCount, subtotal };
+}
+
+export interface SpecialOfferFilterOptions {
+  eventId?: string;
+  category?: string;
+  minPrice?: number | null;
+  maxPrice?: number | null;
+  searchQuery?: string;
+  sortBy?: OfferSortOption;
+}
+
+export function filterSpecialOfferProducts(
+  products: Product[],
+  events: EventOffer[],
+  options: SpecialOfferFilterOptions = {},
+  now: number = Date.now()
+): Product[] {
+  const {
+    eventId = "all",
+    category = "All",
+    minPrice = null,
+    maxPrice = null,
+    searchQuery = "",
+    sortBy = "highest_discount",
+  } = options;
+
+  const normalizedEvent = eventId.trim().toLowerCase();
+  const normalizedCat = category.trim().toLowerCase();
+  const needle = searchQuery.trim().toLowerCase();
+
+  // STRICT: Only published products with an active Event offer OR standard Discount Price < Price
+  const offerEntries = products
+    .filter((product) => product.isPublished)
+    .map((product) => ({
+      product,
+      pricing: resolveProductPricing(product, events, now),
+    }))
+    .filter(({ pricing }) => pricing.hasOffer);
+
+  const filtered = offerEntries.filter(({ product, pricing }) => {
+    if (normalizedEvent && normalizedEvent !== "all") {
+      if (
+        !pricing.activeEvent ||
+        pricing.activeEvent.id.trim().toLowerCase() !== normalizedEvent
+      ) {
+        return false;
+      }
+    }
+
+    if (normalizedCat && normalizedCat !== "all") {
+      if (product.category.trim().toLowerCase() !== normalizedCat) {
+        return false;
+      }
+    }
+
+    if (
+      minPrice !== null &&
+      (pricing.sellingPrice === null || pricing.sellingPrice < minPrice)
+    ) {
+      return false;
+    }
+    if (
+      maxPrice !== null &&
+      (pricing.sellingPrice === null || pricing.sellingPrice > maxPrice)
+    ) {
+      return false;
+    }
+
+    if (needle) {
+      const hay = [
+        product.id,
+        product.name,
+        product.rawName,
+        product.category,
+        product.subCategory,
+        product.brand,
+        product.tags.join(" "),
+        pricing.activeEvent?.title || "",
+        pricing.activeEvent?.badge || "",
+      ]
+        .join(" ")
+        .toLowerCase();
+      if (!hay.includes(needle)) return false;
+    }
+
+    return true;
+  });
+
+  if (sortBy === "highest_discount") {
+    filtered.sort(
+      (a, b) => b.pricing.discountPercent - a.pricing.discountPercent
+    );
+  } else if (sortBy === "price_asc") {
+    filtered.sort(
+      (a, b) =>
+        (a.pricing.sellingPrice ?? Number.MAX_SAFE_INTEGER) -
+        (b.pricing.sellingPrice ?? Number.MAX_SAFE_INTEGER)
+    );
+  } else if (sortBy === "price_desc") {
+    filtered.sort(
+      (a, b) => (b.pricing.sellingPrice ?? 0) - (a.pricing.sellingPrice ?? 0)
+    );
+  }
+
+  return filtered.map((entry) => entry.product);
+}
+
+export function isLowStock(
+  product: Pick<Product, "stockQuantity" | "inStock">
+): boolean {
+  return (
+    product.inStock &&
+    product.stockQuantity !== null &&
+    product.stockQuantity > 0 &&
+    product.stockQuantity <= 5
+  );
+}
+
+export function getRelatedProducts(
+  product: Product,
+  allProducts: Product[],
+  limit = 4
+): Product[] {
+  const cat = product.category.trim().toLowerCase();
+  return allProducts
+    .filter(
+      (p) =>
+        p.isPublished &&
+        p.id !== product.id &&
+        p.category.trim().toLowerCase() === cat
+    )
+    .slice(0, limit);
+}
+
+export function parseCouponsData(raw: unknown): CouponCode[] {
+  if (!raw) return [];
+  let parsed: unknown = raw;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(parsed)) return [];
+  const seen = new Set<string>();
+  const result: CouponCode[] = [];
+  for (const item of parsed) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    const code = String(obj.code ?? "").trim().toUpperCase();
+    if (!code || seen.has(code)) continue;
+    seen.add(code);
+    const value = Number(obj.value);
+    const minOrder = Number(obj.minOrder);
+    if (!Number.isFinite(value) || value <= 0) continue;
+    result.push({
+      code,
+      discountType: obj.discountType === "percent" ? "percent" : "flat",
+      value,
+      minOrder: Number.isFinite(minOrder) && minOrder >= 0 ? minOrder : 0,
+      active: Boolean(obj.active),
+    });
+  }
+  return result;
+}
+
+export function serializeCouponsData(coupons: CouponCode[]): string {
+  const cleaned = coupons
+    .filter((c) => c.code.trim() && Number.isFinite(c.value) && c.value > 0)
+    .map((c) => ({
+      code: c.code.trim().toUpperCase(),
+      discountType: c.discountType === "percent" ? "percent" : "flat",
+      value: Number(c.value),
+      minOrder: Math.max(0, Number(c.minOrder) || 0),
+      active: Boolean(c.active),
+    }));
+  return JSON.stringify(cleaned);
+}
+
+export function evaluateCoupon(
+  rawCode: string,
+  coupons: CouponCode[],
+  subtotal: number
+): CouponEvaluation {
+  const code = rawCode.trim().toUpperCase();
+  if (!code) {
+    return { valid: false, discount: 0, error: "Enter a promo code." };
+  }
+  const match = coupons.find((c) => c.code.trim().toUpperCase() === code);
+  if (!match || !match.active) {
+    return {
+      valid: false,
+      discount: 0,
+      error: "Invalid or expired promo code.",
+    };
+  }
+  if (match.minOrder > 0 && subtotal < match.minOrder) {
+    return {
+      valid: false,
+      discount: 0,
+      error: `Minimum order of ₹${Math.round(match.minOrder).toLocaleString("en-IN")} required for ${match.code}.`,
+    };
+  }
+  const rawDiscount =
+    match.discountType === "percent"
+      ? Math.round((subtotal * match.value) / 100)
+      : Math.round(match.value);
+  const discount = Math.min(Math.max(0, rawDiscount), Math.max(0, subtotal));
+  return { valid: true, coupon: match, discount };
+}
+
+export function buildWhatsAppSupportUrl(
+  settings: Pick<StorefrontSettings, "support_whatsapp">,
+  message?: string
+): string {
+  const waNumber =
+    (settings.support_whatsapp || CONFIG.WHATSAPP_NUMBER).replace(/\D/g, "") ||
+    CONFIG.WHATSAPP_NUMBER;
+  const text =
+    message?.trim() ||
+    `Hello ${CONFIG.STORE_NAME}! I have a quick question about your products / my order.`;
+  return `https://wa.me/${waNumber}?text=${encodeURIComponent(text)}`;
+}
+
+export function createEventSlugId(title: string): string {
+  const base = title
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 24);
+  return `${base || "event"}-${Date.now().toString(36).slice(-4)}`;
+}

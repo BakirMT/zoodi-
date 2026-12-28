@@ -7,13 +7,17 @@ import {
   Loader2,
   Minus,
   Plus,
+  Sparkles,
+  Tag,
   Truck,
   X,
 } from "lucide-react";
 import { createOrder } from "../services/api";
 import type {
   CartItem,
+  CouponCode,
   CustomerDetails,
+  EventOffer,
   PaymentMethod,
   SavedAddress,
   StorefrontSettings,
@@ -24,8 +28,12 @@ import {
   formatFullAddress,
 } from "../utils/addressUtils";
 import {
+  calculateEventSubtotal,
+  evaluateCoupon,
+  resolveProductPricing,
+} from "../utils/offersUtils";
+import {
   buildWhatsAppOrderUrl,
-  calculateCartTotals,
   formatCartItemVariant,
   formatINR,
   getCartLineKey,
@@ -41,6 +49,9 @@ interface CheckoutModalProps {
   mode: "direct" | "cart";
   items: CartItem[];
   settings: StorefrontSettings;
+  events?: EventOffer[];
+  coupons?: CouponCode[];
+  initialCouponCode?: string;
   initialCustomerDetails: CustomerDetails;
   userEmail?: string;
   savedAddresses: SavedAddress[];
@@ -61,6 +72,8 @@ interface ConfirmedOrderState {
   orderId: string;
   items: CartItem[];
   subtotal: number;
+  couponCode: string;
+  couponDiscount: number;
   deliveryCharge: number;
   total: number;
   paymentMethod: PaymentMethod;
@@ -87,6 +100,9 @@ export function CheckoutModal({
   mode,
   items,
   settings,
+  events = [],
+  coupons = [],
+  initialCouponCode = "",
   initialCustomerDetails,
   userEmail = "",
   savedAddresses,
@@ -112,6 +128,9 @@ export function CheckoutModal({
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(() =>
     codEnabled ? "COD" : upiEnabled ? "UPI" : "COD"
   );
+  const [couponInput, setCouponInput] = useState(initialCouponCode);
+  const [appliedCouponCode, setAppliedCouponCode] = useState(initialCouponCode);
+  const [couponError, setCouponError] = useState("");
   const [copiedUpi, setCopiedUpi] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState("");
@@ -125,6 +144,9 @@ export function CheckoutModal({
     );
     setCustomerEmail(initialCustomerDetails.email || userEmail || "");
     setPaymentMethod(codEnabled ? "COD" : upiEnabled ? "UPI" : "COD");
+    setCouponInput(initialCouponCode);
+    setAppliedCouponCode(initialCouponCode);
+    setCouponError("");
     setCopiedUpi(false);
     setFormError("");
     setSubmitting(false);
@@ -134,7 +156,7 @@ export function CheckoutModal({
     setSelectedAddressId(defaultAddr?.id ?? null);
     // Reset cleanly when opened for a new checkout session
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, mode, userEmail]);
+  }, [open, mode, userEmail, initialCouponCode]);
 
   // Keep selected address valid if addresses list updates (e.g., after adding one inside checkout)
   useEffect(() => {
@@ -171,19 +193,36 @@ export function CheckoutModal({
   }, [open, submitting, onClose]);
 
   const activeItems = useMemo<CartItem[]>(() => {
-    if (mode === "direct") {
-      return items.slice(0, 1).map((item) => ({
+    const base =
+      mode === "direct"
+        ? items.slice(0, 1).map((item) => ({ ...item, quantity: directQuantity }))
+        : items;
+    return base.map((item) => {
+      const pricing = resolveProductPricing(item.product, events);
+      return {
         ...item,
-        quantity: directQuantity,
-      }));
-    }
-    return items;
-  }, [mode, items, directQuantity]);
+        unitPriceOverride: pricing.sellingPrice ?? item.product.effectivePrice ?? undefined,
+        eventTitle: pricing.activeEvent?.title || undefined,
+      };
+    });
+  }, [mode, items, directQuantity, events]);
 
-  const totals = useMemo(() => calculateCartTotals(activeItems), [activeItems]);
+  const totals = useMemo(
+    () => calculateEventSubtotal(activeItems, events),
+    [activeItems, events]
+  );
+  const couponEval = useMemo(
+    () =>
+      appliedCouponCode
+        ? evaluateCoupon(appliedCouponCode, coupons, totals.subtotal)
+        : null,
+    [appliedCouponCode, coupons, totals.subtotal]
+  );
+  const couponDiscount = couponEval?.valid ? couponEval.discount : 0;
+  const discountedSubtotal = Math.max(0, totals.subtotal - couponDiscount);
   const delivery = useMemo(
-    () => calculateDeliverySummary(totals.subtotal, settings),
-    [totals.subtotal, settings]
+    () => calculateDeliverySummary(discountedSubtotal, settings),
+    [discountedSubtotal, settings]
   );
 
   if (!open) return null;
@@ -251,6 +290,7 @@ export function CheckoutModal({
     setFormError("");
 
     try {
+      const validCouponCode = couponEval?.valid ? appliedCouponCode : "";
       const orderId = await createOrder(
         orderCustomer,
         activeItems,
@@ -259,6 +299,9 @@ export function CheckoutModal({
           deliveryCharge: delivery.deliveryCharge,
           paymentMethod,
           paymentStatus: "Pending",
+          events,
+          couponCode: validCouponCode || undefined,
+          couponDiscount: validCouponCode ? couponDiscount : undefined,
         }
       );
       const whatsAppUrl = buildWhatsAppOrderUrl(
@@ -270,6 +313,8 @@ export function CheckoutModal({
           paymentMethod,
           grandTotal: delivery.grandTotal,
           supportWhatsApp: settings.support_whatsapp,
+          couponCode: validCouponCode || undefined,
+          couponDiscount: validCouponCode ? couponDiscount : undefined,
         }
       );
       onOrderCreated(orderId, orderCustomer);
@@ -277,6 +322,8 @@ export function CheckoutModal({
         orderId,
         items: activeItems,
         subtotal: totals.subtotal,
+        couponCode: validCouponCode,
+        couponDiscount: validCouponCode ? couponDiscount : 0,
         deliveryCharge: delivery.deliveryCharge,
         total: delivery.grandTotal,
         paymentMethod,
@@ -389,7 +436,10 @@ export function CheckoutModal({
                 </h3>
                 <div className="space-y-2">
                   {confirmedOrder.items.map((item) => {
-                    const unit = item.product.effectivePrice;
+                    const unit =
+                      item.unitPriceOverride !== undefined && item.unitPriceOverride > 0
+                        ? item.unitPriceOverride
+                        : item.product.effectivePrice;
                     const variant = formatCartItemVariant(item);
                     return (
                       <div
@@ -403,6 +453,7 @@ export function CheckoutModal({
                           <p className="text-xs text-slate-500 tabular-nums">
                             {item.product.id}
                             {variant ? ` • ${variant}` : ""}
+                            {item.eventTitle ? ` • ${item.eventTitle}` : ""}
                             {` • Qty: ${item.quantity}`}
                           </p>
                         </div>
@@ -420,6 +471,14 @@ export function CheckoutModal({
                       {formatINR(confirmedOrder.subtotal)}
                     </span>
                   </div>
+                  {confirmedOrder.couponCode && confirmedOrder.couponDiscount > 0 && (
+                    <div className="flex justify-between text-emerald-700">
+                      <span>Promo ({confirmedOrder.couponCode})</span>
+                      <span className="tabular-nums font-bold">
+                        −{formatINR(confirmedOrder.couponDiscount)}
+                      </span>
+                    </div>
+                  )}
                   <div className="flex justify-between text-slate-600">
                     <span>Delivery Charge</span>
                     <span className="tabular-nums font-semibold">
@@ -510,7 +569,10 @@ export function CheckoutModal({
                   {activeItems.map((item) => {
                     const key = getCartLineKey(item);
                     const variant = formatCartItemVariant(item);
-                    const unit = item.product.effectivePrice;
+                    const unit =
+                      item.unitPriceOverride !== undefined && item.unitPriceOverride > 0
+                        ? item.unitPriceOverride
+                        : item.product.effectivePrice;
                     return (
                       <div key={key} className="flex gap-3 items-start">
                         <div className="w-14 h-14 rounded-xl overflow-hidden border border-[#E2E8F0] bg-white shrink-0">
@@ -522,6 +584,12 @@ export function CheckoutModal({
                           />
                         </div>
                         <div className="flex-1 min-w-0 space-y-0.5">
+                          {item.eventTitle && (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-50 text-[#BE123C] text-[10px] font-bold">
+                              <Sparkles className="w-2.5 h-2.5" aria-hidden="true" />
+                              {item.eventTitle}
+                            </span>
+                          )}
                           <p className="text-sm font-semibold text-[#132238] leading-snug line-clamp-2">
                             {item.product.name}
                           </p>
@@ -566,6 +634,73 @@ export function CheckoutModal({
                   })}
                 </div>
 
+                {/* Inline Promo Code in Checkout */}
+                <div className="pt-2.5 border-t border-[#E2E8F0] space-y-1.5">
+                  <div className="flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                    <Tag className="w-3 h-3 text-[#009B9E]" aria-hidden="true" />
+                    <span>Promo Code</span>
+                  </div>
+                  {appliedCouponCode && couponEval?.valid ? (
+                    <div
+                      data-testid="checkout-coupon-applied"
+                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs"
+                    >
+                      <span className="font-bold">
+                        {appliedCouponCode} (−{formatINR(couponDiscount)})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAppliedCouponCode("");
+                          setCouponInput("");
+                          setCouponError("");
+                        }}
+                        aria-label={`Remove promo code ${appliedCouponCode}`}
+                        className="text-emerald-700 hover:text-emerald-900 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        data-testid="checkout-coupon-input"
+                        value={couponInput}
+                        onChange={(e) => {
+                          setCouponInput(e.target.value.toUpperCase());
+                          if (couponError) setCouponError("");
+                        }}
+                        placeholder="Enter promo code"
+                        aria-label="Promo code"
+                        className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-[#CBD5E1] bg-white text-xs uppercase focus:outline-none focus:ring-2 focus:ring-[#009B9E]"
+                      />
+                      <button
+                        type="button"
+                        data-testid="checkout-coupon-apply-btn"
+                        onClick={() => {
+                          const code = couponInput.trim().toUpperCase();
+                          const res = evaluateCoupon(code, coupons, totals.subtotal);
+                          if (!res.valid) {
+                            setCouponError(res.error || "Invalid promo code.");
+                            return;
+                          }
+                          setAppliedCouponCode(code);
+                          setCouponError("");
+                        }}
+                        className="h-8 px-3 rounded-lg bg-[#132238] hover:bg-[#1C3150] text-white text-xs font-bold cursor-pointer shrink-0"
+                      >
+                        Apply
+                      </button>
+                    </div>
+                  )}
+                  {(couponError || (appliedCouponCode && couponEval && !couponEval.valid)) && (
+                    <p className="text-[11px] font-semibold text-[#E11D5A]">
+                      {couponError || couponEval?.error}
+                    </p>
+                  )}
+                </div>
+
                 <div className="pt-2.5 border-t border-[#E2E8F0] space-y-1.5 text-xs">
                   <div className="flex items-center justify-between text-slate-600">
                     <span>Items Subtotal</span>
@@ -573,6 +708,14 @@ export function CheckoutModal({
                       {formatINR(totals.subtotal)}
                     </span>
                   </div>
+                  {couponDiscount > 0 && (
+                    <div className="flex items-center justify-between text-emerald-700">
+                      <span>Promo Discount ({appliedCouponCode})</span>
+                      <span className="font-bold tabular-nums">
+                        −{formatINR(couponDiscount)}
+                      </span>
+                    </div>
+                  )}
                   <div className="flex items-center justify-between text-slate-600">
                     <span>Delivery Charge</span>
                     <span

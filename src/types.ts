@@ -7,6 +7,23 @@ export interface ProductSpec {
 
 export type PublishStatus = "Published" | "Draft";
 
+export interface EventOffer {
+  id: string;
+  title: string;
+  badge: string;
+  bannerText: string;
+  endDate?: string;
+  active: boolean;
+}
+
+export interface CouponCode {
+  code: string;
+  discountType: "percent" | "flat";
+  value: number;
+  minOrder: number;
+  active: boolean;
+}
+
 export interface Product {
   id: string;
   name: string;
@@ -26,6 +43,8 @@ export interface Product {
   discountPrice: number | null;
   effectivePrice: number | null;
   discountPercent: number;
+  eventId: string;
+  eventPrice: number | null;
   stockQuantity: number | null;
   status: string;
   inStock: boolean;
@@ -49,11 +68,18 @@ export interface CartItem {
   selectedOption?: string;
   selectedSize?: string;
   selectedColor?: string;
+  eventTitle?: string;
+  unitPriceOverride?: number;
 }
 
 export type AppView = "home" | "categories" | "cart" | "profile" | "admin";
 
-export type AdminTab = "analytics" | "products" | "storefront" | "orders";
+export type AdminTab =
+  | "analytics"
+  | "products"
+  | "events"
+  | "storefront"
+  | "orders";
 
 export interface StorefrontSettings {
   hero_image_url: string;
@@ -88,6 +114,8 @@ export interface StorefrontSettings {
   return_policy_days: string;
   store_location: string;
   color_palette: string;
+  EVENTS_DATA: string;
+  COUPONS_DATA: string;
 }
 
 export interface ApiSettingsResponse {
