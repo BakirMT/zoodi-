@@ -61,6 +61,10 @@ import type {
   StorefrontSettings,
   ToastMessage,
 } from "./types";
+import {
+  clearAdminLockSession,
+  readAdminLockSession,
+} from "./utils/adminLockUtils";
 import { buildProfileStorageKey, isAdminRoute } from "./utils/authUtils";
 import {
   SPECIAL_OFFERS_CATEGORY,
@@ -191,7 +195,9 @@ export default function App() {
   const [savedAddresses, setSavedAddresses] = useState<SavedAddress[]>([]);
   const [activePolicyModal, setActivePolicyModal] =
     useState<PolicyModalType | null>(null);
-  const [adminUnlocked, setAdminUnlocked] = useState(false);
+  const [adminUnlocked, setAdminUnlocked] = useState(() =>
+    Boolean(readAdminLockSession()?.unlocked)
+  );
 
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -1399,8 +1405,13 @@ export default function App() {
             settings={settings}
             onUnlock={() => setAdminUnlocked(true)}
             onLock={() => {
+              clearAdminLockSession();
               setAdminUnlocked(false);
               handleNavigate("home");
+            }}
+            onSessionInvalidated={() => {
+              clearAdminLockSession();
+              setAdminUnlocked(false);
             }}
             onExitToStore={() => handleNavigate("home")}
             onSaveSettings={handleSaveSettings}

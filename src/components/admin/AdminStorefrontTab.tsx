@@ -40,7 +40,9 @@ import {
   removeSubCategory,
   renameSubCategory,
 } from "../../utils/settingsUtils";
+import type { AdminLockMeta } from "../../utils/adminLockUtils";
 import { HeroBanner } from "../HeroBanner";
+import { AdminLockSettingsCard } from "./AdminLockSettingsCard";
 
 const CATEGORY_ICONS: Record<string, typeof LayoutGrid> = {
   All: LayoutGrid,
@@ -59,6 +61,10 @@ interface SaveIndicator {
 
 interface AdminStorefrontTabProps {
   settings: StorefrontSettings;
+  lockMeta: AdminLockMeta | null;
+  lockMetaLoading: boolean;
+  onRefreshLockMeta: () => Promise<void>;
+  onLockUpdated: (next: AdminLockMeta) => void;
   onSaveSettings: (
     updates: Partial<StorefrontSettings>
   ) => Promise<void>;
@@ -67,6 +73,10 @@ interface AdminStorefrontTabProps {
 
 export function AdminStorefrontTab({
   settings,
+  lockMeta,
+  lockMetaLoading,
+  onRefreshLockMeta,
+  onLockUpdated,
   onSaveSettings,
   onNotify,
 }: AdminStorefrontTabProps) {
@@ -1612,6 +1622,15 @@ export function AdminStorefrontTab({
           </span>
         </button>
       </div>
+
+      {/* SECTION 5: Admin Access Lock (Password / PIN) */}
+      <AdminLockSettingsCard
+        lockMeta={lockMeta}
+        lockMetaLoading={lockMetaLoading}
+        onRefreshLockMeta={onRefreshLockMeta}
+        onLockUpdated={onLockUpdated}
+        onNotify={onNotify}
+      />
     </div>
   );
 }

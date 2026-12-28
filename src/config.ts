@@ -1,7 +1,7 @@
 /**
  * ZOODI Collection — Central Configuration
  * Edit these constants to point to a different Google Sheet, Cloudinary account,
- * Admin password, or WhatsApp business number.
+ * or WhatsApp business number.
  */
 export const CONFIG = {
   SCRIPT_URL:
@@ -9,8 +9,6 @@ export const CONFIG = {
   API_KEY: "ZOODI_SECRET_2026",
   CLOUDINARY_CLOUD_NAME: "caraun9x",
   CLOUDINARY_UPLOAD_PRESET: "zoodi_uploads",
-  ADMIN_PIN: "1234",
-  ADMIN_PASSWORD: "1234",
   WHATSAPP_NUMBER: "918943182858",
   LOGO_URL: "/assets/aistudio/lo_ee4f8e2b.png",
   STORE_NAME: "ZOODI Collection",

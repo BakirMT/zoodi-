@@ -6,16 +6,33 @@ import {
   Eye,
   EyeOff,
   LayoutTemplate,
+  Loader2,
   Lock,
   LogOut,
   Package,
+  RefreshCw,
   ShieldAlert,
   ShoppingBag,
   Sparkles,
 } from "lucide-react";
-import { CONFIG, isAdminUser } from "../config";
+import { isAdminUser } from "../config";
 import { auth, googleProvider } from "../firebase";
-import { fetchAdminProducts, fetchOrders } from "../services/api";
+import {
+  fetchAdminLockMeta,
+  fetchAdminProducts,
+  fetchOrders,
+  verifyAdminLock,
+} from "../services/api";
+import {
+  clearAdminLockSession,
+  formatLockErrorMessage,
+  getLockScreenCopy,
+  readAdminLockSession,
+  sanitizePinInput,
+  shouldClearLockSession,
+  writeAdminLockSession,
+  type AdminLockMeta,
+} from "../utils/adminLockUtils";
 import type {
   AdminTab,
   OrderRecord,
@@ -39,6 +56,7 @@ interface AdminDashboardProps {
   settings: StorefrontSettings;
   onUnlock: () => void;
   onLock: () => void;
+  onSessionInvalidated: () => void;
   onExitToStore: () => void;
   onSaveSettings: (updates: Partial<StorefrontSettings>) => Promise<void>;
   onStorefrontDataChanged: () => void;
@@ -52,15 +70,22 @@ export function AdminDashboard({
   settings,
   onUnlock,
   onLock,
+  onSessionInvalidated,
   onExitToStore,
   onSaveSettings,
   onStorefrontDataChanged,
   onNotify,
 }: AdminDashboardProps) {
-  const [password, setPassword] = useState("");
-  const [showPassword, setShowPassword] = useState(false);
+  const [passcode, setPasscode] = useState("");
+  const [showPasscode, setShowPasscode] = useState(false);
   const [authError, setAuthError] = useState("");
   const [signingIn, setSigningIn] = useState(false);
+  const [verifying, setVerifying] = useState(false);
+
+  const [lockMeta, setLockMeta] = useState<AdminLockMeta | null>(null);
+  const [lockMetaLoading, setLockMetaLoading] = useState(false);
+  const [lockMetaError, setLockMetaError] = useState("");
+  const [sessionChecked, setSessionChecked] = useState(false);
 
   const [activeTab, setActiveTab] = useState<AdminTab>("analytics");
   const [requestedProductId, setRequestedProductId] = useState<string | null>(
@@ -129,12 +154,47 @@ export function AdminDashboard({
 
   const isEmailAuthorized = isAdminUser(user);
 
+  const loadLockMeta = useCallback(async () => {
+    setLockMetaLoading(true);
+    setLockMetaError("");
+    try {
+      const meta = await fetchAdminLockMeta();
+      setLockMeta(meta);
+      const stored = readAdminLockSession();
+      if (stored && shouldClearLockSession(stored, meta)) {
+        clearAdminLockSession();
+        onSessionInvalidated();
+      }
+      return meta;
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : "Could not reach the admin lock service.";
+      setLockMetaError(msg);
+      return null;
+    } finally {
+      setLockMetaLoading(false);
+      setSessionChecked(true);
+    }
+  }, [onSessionInvalidated]);
+
   useEffect(() => {
-    if (unlocked && isEmailAuthorized) {
+    if (authReady && isEmailAuthorized) {
+      void loadLockMeta();
+    } else if (authReady && !isEmailAuthorized) {
+      setSessionChecked(false);
+      setLockMeta(null);
+      setLockMetaError("");
+    }
+  }, [authReady, isEmailAuthorized, loadLockMeta]);
+
+  useEffect(() => {
+    if (unlocked && sessionChecked && isEmailAuthorized) {
       void loadAdminCatalog();
       void loadOrders();
     }
-  }, [unlocked, isEmailAuthorized, loadAdminCatalog, loadOrders]);
+  }, [unlocked, sessionChecked, isEmailAuthorized, loadAdminCatalog, loadOrders]);
 
   const handleGoogleAdminSignIn = async () => {
     setAuthError("");
@@ -148,20 +208,57 @@ export function AdminDashboard({
     }
   };
 
-  const handlePasswordSubmit = (e: React.FormEvent) => {
+  const handlePasscodeSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const candidate = password.trim();
-    if (
-      candidate === CONFIG.ADMIN_PASSWORD ||
-      candidate === CONFIG.ADMIN_PIN
-    ) {
-      setAuthError("");
-      setPassword("");
-      onUnlock();
-      onNotify("success", "Admin dashboard unlocked");
-    } else {
-      setAuthError("Incorrect admin password. Please try again.");
-      setPassword("");
+    if (!lockMeta?.configured || verifying) return;
+
+    const candidate = passcode;
+    if (!candidate.trim()) {
+      setAuthError(
+        lockMeta.lockType === "pin"
+          ? "Please enter your Admin PIN."
+          : "Please enter your Admin Password."
+      );
+      return;
+    }
+
+    setAuthError("");
+    setVerifying(true);
+    try {
+      const res = await verifyAdminLock(candidate);
+      if (res.lockType || res.lockVersion || typeof res.configured === "boolean") {
+        setLockMeta((prev) => ({
+          configured:
+            typeof res.configured === "boolean"
+              ? res.configured
+              : (prev?.configured ?? true),
+          lockType: res.lockType ?? prev?.lockType ?? "password",
+          lockVersion: res.lockVersion ?? prev?.lockVersion ?? "",
+        }));
+      }
+
+      if (res.valid && res.status === "success") {
+        const version = res.lockVersion || lockMeta.lockVersion;
+        writeAdminLockSession({
+          unlocked: true,
+          lockVersion: version,
+        });
+        setPasscode("");
+        setAuthError("");
+        onUnlock();
+        onNotify("success", "Admin dashboard unlocked");
+      } else {
+        setAuthError(formatLockErrorMessage(res));
+        setPasscode("");
+      }
+    } catch (err) {
+      setAuthError(
+        err instanceof Error
+          ? err.message
+          : "Could not verify your passcode right now."
+      );
+    } finally {
+      setVerifying(false);
     }
   };
 
@@ -266,10 +363,24 @@ export function AdminDashboard({
     );
   }
 
+  if (unlocked && !sessionChecked) {
+    return (
+      <section className="max-w-sm mx-auto px-4 pt-16 text-center text-sm text-slate-500 inline-flex items-center justify-center gap-2 w-full">
+        <Loader2 className="w-4 h-4 animate-spin text-[#009B9E]" aria-hidden="true" />
+        <span>Verifying admin lock...</span>
+      </section>
+    );
+  }
+
   if (!unlocked) {
+    const activeLockType = lockMeta?.lockType ?? "password";
+    const lockCopy = getLockScreenCopy(activeLockType);
+    const isUnconfigured = Boolean(lockMeta && !lockMeta.configured);
+
     return (
       <section
-        aria-label="Admin password login"
+        aria-label="Admin lock screen"
+        data-testid="admin-lock-screen"
         className="max-w-sm mx-auto px-4 pt-10 pb-28 md:pb-12"
       >
         <div className="bg-white rounded-3xl border border-[#E2E8F0] shadow-sm p-6 sm:p-8 space-y-6">
@@ -280,64 +391,139 @@ export function AdminDashboard({
             <h1 className="text-xl font-bold text-[#132238]">
               Admin Access
             </h1>
-            <p className="text-xs sm:text-sm text-slate-500">
-              Enter your secret password to open the ZOODI Admin Dashboard.
+            <p
+              data-testid="admin-lock-subtitle"
+              className="text-xs sm:text-sm text-slate-500"
+            >
+              {lockMetaLoading && !lockMeta
+                ? "Checking admin lock settings..."
+                : lockCopy.subtitle}
             </p>
           </div>
 
-          <form onSubmit={handlePasswordSubmit} className="space-y-4">
-            <div>
-              <label
-                htmlFor="admin-secret-password"
-                className="block text-xs font-semibold text-slate-700 mb-1.5"
-              >
-                Admin Password
-              </label>
-              <div className="relative">
-                <input
-                  id="admin-secret-password"
-                  type={showPassword ? "text" : "password"}
-                  autoFocus
-                  required
-                  value={password}
-                  onChange={(e) => {
-                    setPassword(e.target.value);
-                    setAuthError("");
-                  }}
-                  placeholder="Enter admin password"
-                  className="w-full h-11 pl-3.5 pr-11 rounded-xl border border-[#CBD5E1] text-sm focus:outline-none focus:ring-2 focus:ring-[#009B9E]"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((prev) => !prev)}
-                  aria-label={showPassword ? "Hide password" : "Show password"}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg flex items-center justify-center text-slate-500 hover:bg-slate-100 cursor-pointer"
-                >
-                  {showPassword ? (
-                    <EyeOff className="w-4 h-4" />
-                  ) : (
-                    <Eye className="w-4 h-4" />
-                  )}
-                </button>
-              </div>
+          {lockMetaLoading && !lockMeta ? (
+            <div className="flex flex-col items-center justify-center gap-2 py-4 text-xs text-slate-500">
+              <Loader2 className="w-5 h-5 animate-spin text-[#009B9E]" aria-hidden="true" />
+              <span>Loading security prompt...</span>
             </div>
-
-            {authError && (
+          ) : lockMetaError && !lockMeta ? (
+            <div className="space-y-3">
               <p
                 role="alert"
-                className="text-xs font-semibold text-[#E11D5A] bg-rose-50 border border-rose-200 rounded-xl px-3 py-2"
+                data-testid="admin-lock-meta-error"
+                className="text-xs font-semibold text-[#E11D5A] bg-rose-50 border border-rose-200 rounded-xl px-3 py-2.5 text-center"
               >
-                {authError}
+                {lockMetaError}
               </p>
-            )}
-
-            <button
-              type="submit"
-              className="w-full h-11 rounded-xl bg-[#132238] hover:bg-[#1C3150] text-white text-sm font-bold transition active:scale-[0.99] cursor-pointer"
+              <button
+                type="button"
+                onClick={() => void loadLockMeta()}
+                className="w-full h-11 rounded-xl bg-[#132238] hover:bg-[#1C3150] text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition cursor-pointer"
+              >
+                <RefreshCw className="w-4 h-4" />
+                <span>Retry</span>
+              </button>
+            </div>
+          ) : isUnconfigured ? (
+            <div
+              role="alert"
+              data-testid="admin-lock-unconfigured"
+              className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900 space-y-2.5"
             >
-              Unlock Dashboard
-            </button>
-          </form>
+              <p className="font-bold">Admin lock is not configured yet.</p>
+              <p className="leading-relaxed">
+                Please run{" "}
+                <code className="font-mono font-bold">
+                  resetAdminLockToDefault()
+                </code>{" "}
+                in your Google Apps Script editor once, then click Retry below.
+              </p>
+              <button
+                type="button"
+                onClick={() => void loadLockMeta()}
+                className="w-full h-10 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Check Again</span>
+              </button>
+            </div>
+          ) : (
+            <form
+              onSubmit={(e) => void handlePasscodeSubmit(e)}
+              className="space-y-4"
+            >
+              <div>
+                <label
+                  htmlFor="admin-secret-password"
+                  className="block text-xs font-semibold text-slate-700 mb-1.5"
+                >
+                  {lockCopy.label}
+                </label>
+                <div className="relative">
+                  <input
+                    id="admin-secret-password"
+                    data-testid="admin-lock-input"
+                    type={showPasscode ? "text" : "password"}
+                    inputMode={lockCopy.inputMode}
+                    maxLength={lockCopy.maxLength}
+                    autoComplete={lockCopy.autoComplete}
+                    autoFocus
+                    required
+                    value={passcode}
+                    onChange={(e) => {
+                      const next =
+                        activeLockType === "pin"
+                          ? sanitizePinInput(e.target.value)
+                          : e.target.value;
+                      setPasscode(next);
+                      setAuthError("");
+                    }}
+                    placeholder={lockCopy.placeholder}
+                    className="w-full h-11 pl-3.5 pr-11 rounded-xl border border-[#CBD5E1] text-sm focus:outline-none focus:ring-2 focus:ring-[#009B9E]"
+                  />
+                  <button
+                    type="button"
+                    data-testid="admin-lock-toggle-visibility"
+                    onClick={() => setShowPasscode((prev) => !prev)}
+                    aria-label={
+                      showPasscode
+                        ? `Hide ${lockCopy.label}`
+                        : `Show ${lockCopy.label}`
+                    }
+                    className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg flex items-center justify-center text-slate-500 hover:bg-slate-100 cursor-pointer"
+                  >
+                    {showPasscode ? (
+                      <EyeOff className="w-4 h-4" />
+                    ) : (
+                      <Eye className="w-4 h-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {authError && (
+                <p
+                  role="alert"
+                  data-testid="admin-lock-error"
+                  className="text-xs font-semibold text-[#E11D5A] bg-rose-50 border border-rose-200 rounded-xl px-3 py-2"
+                >
+                  {authError}
+                </p>
+              )}
+
+              <button
+                type="submit"
+                data-testid="admin-lock-submit"
+                disabled={verifying}
+                className="w-full h-11 rounded-xl bg-[#132238] hover:bg-[#1C3150] disabled:opacity-60 text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition active:scale-[0.99] cursor-pointer"
+              >
+                {verifying && (
+                  <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                )}
+                <span>{verifying ? "Verifying..." : "Unlock Dashboard"}</span>
+              </button>
+            </form>
+          )}
 
           <button
             type="button"
@@ -519,6 +705,12 @@ export function AdminDashboard({
       {activeTab === "storefront" && (
         <AdminStorefrontTab
           settings={settings}
+          lockMeta={lockMeta}
+          lockMetaLoading={lockMetaLoading}
+          onRefreshLockMeta={async () => {
+            await loadLockMeta();
+          }}
+          onLockUpdated={(next) => setLockMeta(next)}
           onSaveSettings={onSaveSettings}
           onNotify={onNotify}
         />

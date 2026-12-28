@@ -22,6 +22,14 @@ import {
   formatTagsCsv,
   normalizeProduct,
 } from "../utils/productUtils";
+import {
+  normalizeLockMeta,
+  normalizeLockType,
+  type AdminLockMeta,
+  type AdminLockType,
+  type AdminLockUpdateResponse,
+  type AdminLockVerifyResponse,
+} from "../utils/adminLockUtils";
 import { normalizeStorefrontSettings } from "../utils/settingsUtils";
 
 async function postToSheet<T = { status: string; message?: string }>(
@@ -426,4 +434,115 @@ export async function saveSettings(
     action: "saveSettings",
     settings,
   });
+}
+
+async function postRawLockEndpoint(
+  payload: Record<string, unknown>
+): Promise<Record<string, unknown>> {
+  const response = await fetch(CONFIG.SCRIPT_URL, {
+    method: "POST",
+    redirect: "follow",
+    headers: {
+      "Content-Type": "text/plain;charset=utf-8",
+    },
+    body: JSON.stringify({ key: CONFIG.API_KEY, ...payload }),
+  });
+
+  if (!response.ok) {
+    throw new Error(`Admin lock request failed (${response.status})`);
+  }
+
+  const text = await response.text();
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    if (parsed && typeof parsed === "object") {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    // Fall through to explicit error
+  }
+  throw new Error("Unexpected response from admin lock server.");
+}
+
+export async function fetchAdminLockMeta(
+  signal?: AbortSignal
+): Promise<AdminLockMeta> {
+  const url = `${CONFIG.SCRIPT_URL}?key=${encodeURIComponent(CONFIG.API_KEY)}&action=getadminlockmeta`;
+  const response = await fetch(url, {
+    method: "GET",
+    redirect: "follow",
+    cache: "no-store",
+    signal,
+  });
+
+  if (!response.ok) {
+    throw new Error(`Could not check admin lock status (${response.status})`);
+  }
+
+  const json = (await response.json()) as Record<string, unknown>;
+  if (json.status && json.status !== "success") {
+    throw new Error(
+      typeof json.message === "string"
+        ? json.message
+        : "Unexpected admin lock metadata response."
+    );
+  }
+
+  return normalizeLockMeta(json);
+}
+
+export async function verifyAdminLock(
+  passcode: string
+): Promise<AdminLockVerifyResponse> {
+  const json = await postRawLockEndpoint({
+    action: "verifyadminlock",
+    passcode,
+  });
+
+  return {
+    status: String(json.status ?? "error"),
+    valid: Boolean(json.valid) && json.status === "success",
+    ...(typeof json.configured === "boolean"
+      ? { configured: json.configured }
+      : {}),
+    ...(json.lockType !== undefined
+      ? { lockType: normalizeLockType(json.lockType) }
+      : {}),
+    ...(json.lockVersion !== undefined
+      ? { lockVersion: String(json.lockVersion ?? "").trim() }
+      : {}),
+    ...(typeof json.locked === "boolean" ? { locked: json.locked } : {}),
+    ...(typeof json.attemptsLeft === "number"
+      ? { attemptsLeft: json.attemptsLeft }
+      : {}),
+    ...(typeof json.message === "string" ? { message: json.message } : {}),
+  };
+}
+
+export async function updateAdminLock(params: {
+  currentPasscode: string;
+  newPasscode: string;
+  lockType: AdminLockType;
+}): Promise<AdminLockUpdateResponse> {
+  const json = await postRawLockEndpoint({
+    action: "updateadminlock",
+    currentPasscode: params.currentPasscode,
+    newPasscode: params.newPasscode,
+    lockType: params.lockType,
+  });
+
+  return {
+    status: String(json.status ?? "error"),
+    ...(json.lockType !== undefined
+      ? { lockType: normalizeLockType(json.lockType) }
+      : {}),
+    ...(json.lockVersion !== undefined
+      ? { lockVersion: String(json.lockVersion ?? "").trim() }
+      : {}),
+    ...(typeof json.locked === "boolean" ? { locked: json.locked } : {}),
+    ...(typeof json.attemptsLeft === "number"
+      ? { attemptsLeft: json.attemptsLeft }
+      : {}),
+    ...(typeof json.message === "string" ? { message: json.message } : {}),
+  };
 }
