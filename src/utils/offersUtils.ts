@@ -6,6 +6,7 @@ import type {
   Product,
   StorefrontSettings,
 } from "../types";
+import { buildWhatsAppUrl } from "./whatsappUtils";
 
 export const SPECIAL_OFFERS_CATEGORY = "Special Offers";
 
@@ -92,11 +93,9 @@ export function serializeEventsData(events: EventOffer[]): string {
 export function parseEventEndTimestamp(endDate?: string): number | null {
   const cleaned = (endDate ?? "").trim();
   if (!cleaned) return null;
-  // Date-only YYYY-MM-DD expires at end of that local day
+  // Date-only YYYY-MM-DD expires at 23:59:59+05:30 (IST) to match backend
   if (/^\d{4}-\d{2}-\d{2}$/.test(cleaned)) {
-    const [y, m, d] = cleaned.split("-").map(Number);
-    const dt = new Date(y, m - 1, d, 23, 59, 59, 999);
-    const ts = dt.getTime();
+    const ts = Date.parse(`${cleaned}T23:59:59+05:30`);
     return Number.isFinite(ts) ? ts : null;
   }
   const ts = Date.parse(cleaned);
@@ -172,9 +171,16 @@ export function resolveProductPricing(
       ) ?? null
     : null;
 
-  if (matchedEvent && eventPrice !== null) {
+  const hasValidRegularPrice = product.price !== null && product.price > 0;
+  const eventQualifies =
+    matchedEvent !== null &&
+    eventPrice !== null &&
+    eventPrice > 0 &&
+    (!hasValidRegularPrice || eventPrice < product.price!);
+
+  if (eventQualifies && matchedEvent && eventPrice !== null) {
     const compareBase =
-      product.price !== null && product.price > eventPrice
+      hasValidRegularPrice && product.price! > eventPrice
         ? product.price
         : product.discountPrice !== null && product.discountPrice > eventPrice
           ? product.discountPrice
@@ -258,6 +264,21 @@ export interface SpecialOfferFilterOptions {
   sortBy?: OfferSortOption;
 }
 
+/**
+ * Shared active offer filter for BOTH the CategoryBar visibility check
+ * and the Special Offers storefront view. Strictly published products only.
+ */
+export function getOfferProducts(
+  products: Product[],
+  events: EventOffer[],
+  now: number = Date.now()
+): Product[] {
+  return products.filter(
+    (product) =>
+      product.isPublished && resolveProductPricing(product, events, now).hasOffer
+  );
+}
+
 export function filterSpecialOfferProducts(
   products: Product[],
   events: EventOffer[],
@@ -277,14 +298,13 @@ export function filterSpecialOfferProducts(
   const normalizedCat = category.trim().toLowerCase();
   const needle = searchQuery.trim().toLowerCase();
 
-  // STRICT: Only published products with an active Event offer OR standard Discount Price < Price
-  const offerEntries = products
-    .filter((product) => product.isPublished)
-    .map((product) => ({
+  // Reuse shared getOfferProducts filter (strictly published + active offer only)
+  const offerEntries = getOfferProducts(products, events, now).map(
+    (product) => ({
       product,
       pricing: resolveProductPricing(product, events, now),
-    }))
-    .filter(({ pricing }) => pricing.hasOffer);
+    })
+  );
 
   const filtered = offerEntries.filter(({ product, pricing }) => {
     if (normalizedEvent && normalizedEvent !== "all") {
@@ -465,13 +485,10 @@ export function buildWhatsAppSupportUrl(
   settings: Pick<StorefrontSettings, "support_whatsapp">,
   message?: string
 ): string {
-  const waNumber =
-    (settings.support_whatsapp || CONFIG.WHATSAPP_NUMBER).replace(/\D/g, "") ||
-    CONFIG.WHATSAPP_NUMBER;
   const text =
     message?.trim() ||
     `Hello ${CONFIG.STORE_NAME}! I have a quick question about your products / my order.`;
-  return `https://wa.me/${waNumber}?text=${encodeURIComponent(text)}`;
+  return buildWhatsAppUrl(settings.support_whatsapp || undefined, text);
 }
 
 export function createEventSlugId(title: string): string {

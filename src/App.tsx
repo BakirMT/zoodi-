@@ -36,7 +36,6 @@ import { ProductDetailView, type SelectedVariant } from "./components/ProductDet
 import { ProfileView } from "./components/ProfileView";
 import { SpecialOffersView } from "./components/SpecialOffersView";
 import { Toast } from "./components/Toast";
-import { WhatsAppIcon } from "./components/WhatsAppIcon";
 import {
   loadSavedAddresses,
   removeSavedAddress,
@@ -65,9 +64,8 @@ import type {
 import { buildProfileStorageKey, isAdminRoute } from "./utils/authUtils";
 import {
   SPECIAL_OFFERS_CATEGORY,
-  buildWhatsAppSupportUrl,
   calculateEventSubtotal,
-  filterSpecialOfferProducts,
+  getOfferProducts,
   parseCouponsData,
   parseEventsData,
   resolveProductPricing,
@@ -140,6 +138,7 @@ export default function App() {
 
   const [products, setProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   // Temporary localStorage cache/fallback only — always overwritten by live getSettings
@@ -299,6 +298,8 @@ export default function App() {
       }
     } catch {
       // Keep cached/default fallback if Sheet settings endpoint is temporarily unreachable
+    } finally {
+      setSettingsLoaded(true);
     }
   }, []);
 
@@ -448,10 +449,24 @@ export default function App() {
     [products]
   );
 
-  const offerCount = useMemo(
-    () => filterSpecialOfferProducts(publishedProducts, events).length,
+  const offerProducts = useMemo(
+    () => getOfferProducts(publishedProducts, events),
     [publishedProducts, events]
   );
+  const offerCount = offerProducts.length;
+  const showSpecialOffers = !loading && settingsLoaded && offerCount > 0;
+
+  // Safe fallback: never leave the user stranded on an empty Special Offers view
+  useEffect(() => {
+    if (
+      !loading &&
+      settingsLoaded &&
+      selectedCategory === SPECIAL_OFFERS_CATEGORY &&
+      offerCount === 0
+    ) {
+      setSelectedCategory("All");
+    }
+  }, [loading, settingsLoaded, selectedCategory, offerCount]);
 
   const populatedHomepageSections = useMemo(
     () => getPopulatedHomepageSections(publishedProducts),
@@ -895,6 +910,7 @@ export default function App() {
             <CategoryBar
               selectedCategory={selectedCategory}
               settings={settings}
+              showSpecialOffers={showSpecialOffers}
               offerCount={offerCount}
               onSelectCategory={handleSelectCategory}
             />
@@ -973,7 +989,7 @@ export default function App() {
                     New arrivals are being prepared and will appear here as soon as they are published.
                   </p>
                 </div>
-              ) : selectedCategory === SPECIAL_OFFERS_CATEGORY ? (
+              ) : selectedCategory === SPECIAL_OFFERS_CATEGORY && showSpecialOffers ? (
                 <SpecialOffersView
                   products={publishedProducts}
                   events={events}
@@ -1448,21 +1464,6 @@ export default function App() {
             </p>
           </div>
         </footer>
-      )}
-
-      {/* Floating WhatsApp Direct Support button (hidden on /admin) */}
-      {activeView !== "admin" && (
-        <a
-          data-testid="floating-whatsapp-btn"
-          href={buildWhatsAppSupportUrl(settings)}
-          target="_blank"
-          rel="noopener noreferrer"
-          aria-label="Chat with ZOODI Collection support on WhatsApp"
-          title="WhatsApp Support"
-          className="fixed bottom-20 right-4 md:bottom-6 md:right-6 z-40 w-12 h-12 rounded-full bg-[#25D366] hover:bg-[#1FB858] text-white shadow-lg shadow-[#25D366]/30 flex items-center justify-center transition hover:scale-105 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#132238] focus-visible:ring-offset-2"
-        >
-          <WhatsAppIcon className="w-6 h-6" />
-        </a>
       )}
 
       <BottomNav

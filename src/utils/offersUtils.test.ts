@@ -6,10 +6,12 @@ import {
   evaluateCoupon,
   filterSpecialOfferProducts,
   getEventCountdown,
+  getOfferProducts,
   getRelatedProducts,
   isEventActiveNow,
   isLowStock,
   parseCouponsData,
+  parseEventEndTimestamp,
   parseEventsData,
   resolveProductPricing,
   serializeCouponsData,
@@ -271,4 +273,77 @@ test("parseCouponsData, serializeCouponsData, and evaluateCoupon validate rules"
 
   const inactive = evaluateCoupon("OLD", coupons, 1000);
   assert.equal(inactive.valid, false);
+});
+
+test("parseEventEndTimestamp treats YYYY-MM-DD as 23:59:59+05:30 IST", () => {
+  const expectedIstEnd = Date.parse("2026-08-25T23:59:59+05:30");
+  assert.equal(parseEventEndTimestamp("2026-08-25"), expectedIstEnd);
+  assert.equal(
+    isEventActiveNow(ACTIVE_EVENT, expectedIstEnd - 1000),
+    true
+  );
+  assert.equal(
+    isEventActiveNow(ACTIVE_EVENT, expectedIstEnd + 1000),
+    false
+  );
+});
+
+test("getOfferProducts excludes drafts, expired/paused events, and eventPrice >= regular price", () => {
+  const regularOnly = makeProduct({ id: "REG", price: 1000, discountPrice: null });
+  const sameEventPrice = makeProduct({
+    id: "SAME",
+    price: 1000,
+    eventId: "onam-2026",
+    eventPrice: 1000,
+  });
+  const higherEventPrice = makeProduct({
+    id: "HIGH",
+    price: 1000,
+    eventId: "onam-2026",
+    eventPrice: 1200,
+  });
+  const draftOffer = makeProduct({
+    id: "DRAFT",
+    price: 1000,
+    discountPrice: 500,
+    isPublished: false,
+  });
+  const pausedEventOffer = makeProduct({
+    id: "PAUSED",
+    price: 1000,
+    eventId: "xmas-2026",
+    eventPrice: 600,
+  });
+  const noRegularPriceEvent = makeProduct({
+    id: "NO-REG",
+    price: null,
+    eventId: "onam-2026",
+    eventPrice: 550,
+  });
+  const validDiscount = makeProduct({
+    id: "DISC",
+    price: 1000,
+    discountPrice: 800,
+  });
+
+  // When no qualifying products exist, returns empty array
+  assert.deepEqual(
+    getOfferProducts(
+      [regularOnly, sameEventPrice, higherEventPrice, draftOffer, pausedEventOffer],
+      [ACTIVE_EVENT, PAUSED_EVENT],
+      FIXED_NOW
+    ),
+    []
+  );
+
+  // Includes only valid active event offer (no reg price) and valid standard discount
+  const valid = getOfferProducts(
+    [regularOnly, sameEventPrice, higherEventPrice, draftOffer, pausedEventOffer, noRegularPriceEvent, validDiscount],
+    [ACTIVE_EVENT, PAUSED_EVENT],
+    FIXED_NOW
+  );
+  assert.deepEqual(
+    valid.map((p) => p.id),
+    ["NO-REG", "DISC"]
+  );
 });

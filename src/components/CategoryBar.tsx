@@ -28,6 +28,7 @@ const CATEGORY_ICONS: Record<string, typeof LayoutGrid> = {
 interface CategoryBarProps {
   selectedCategory: string;
   settings: StorefrontSettings;
+  showSpecialOffers?: boolean;
   offerCount?: number;
   onSelectCategory: (category: string) => void;
 }
@@ -35,16 +36,15 @@ interface CategoryBarProps {
 export function CategoryBar({
   selectedCategory,
   settings,
+  showSpecialOffers = false,
   offerCount = 0,
   onSelectCategory,
 }: CategoryBarProps) {
   const [failedUrls, setFailedUrls] = useState<Record<string, boolean>>({});
 
-  const displayCategories: string[] = [
-    CATEGORIES[0],
-    SPECIAL_OFFERS_CATEGORY,
-    ...CATEGORIES.slice(1),
-  ];
+  const displayCategories: string[] = showSpecialOffers
+    ? [CATEGORIES[0], SPECIAL_OFFERS_CATEGORY, ...CATEGORIES.slice(1)]
+    : [...CATEGORIES];
 
   return (
     <div

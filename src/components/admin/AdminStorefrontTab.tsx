@@ -4,6 +4,7 @@ import {
   Check,
   CheckCircle2,
   CloudUpload,
+  ExternalLink,
   Footprints,
   Headphones,
   Home,
@@ -22,6 +23,11 @@ import {
 import { CATEGORIES } from "../../config";
 import { uploadImageToCloudinary } from "../../services/api";
 import type { StorefrontSettings } from "../../types";
+import {
+  DEFAULT_WHATSAPP_NUMBER,
+  buildWhatsAppUrl,
+  validateWhatsAppNumber,
+} from "../../utils/whatsappUtils";
 import {
   addSubCategory,
   CATEGORY_IMAGE_KEY_MAP,
@@ -409,8 +415,19 @@ export function AdminStorefrontTab({
   };
 
   const handleSaveStoreSettings = async () => {
-    setSavingStoreSettings(true);
     setStoreSettingsStatus({ state: "idle", message: "" });
+    const rawWa = draft.support_whatsapp.trim() || DEFAULT_WHATSAPP_NUMBER;
+    const waCheck = validateWhatsAppNumber(rawWa);
+    if (!waCheck.valid) {
+      setStoreSettingsStatus({
+        state: "error",
+        message: waCheck.error || "Invalid WhatsApp number.",
+      });
+      onNotify("error", waCheck.error || "Invalid WhatsApp number.");
+      return;
+    }
+
+    setSavingStoreSettings(true);
     try {
       await onSaveSettings({
         delivery_charge_inr: draft.delivery_charge_inr.trim(),
@@ -419,12 +436,13 @@ export function AdminStorefrontTab({
         cod_enabled: draft.cod_enabled,
         upi_enabled: draft.upi_enabled,
         upi_id: draft.upi_id.trim(),
-        support_whatsapp: draft.support_whatsapp.replace(/\D/g, "").trim(),
+        support_whatsapp: waCheck.cleaned,
         support_email: draft.support_email.trim(),
         return_policy_days: draft.return_policy_days.trim(),
         store_location: draft.store_location.trim(),
         color_palette: draft.color_palette.trim(),
       });
+      setDraft((prev) => ({ ...prev, support_whatsapp: waCheck.cleaned }));
       setStoreSettingsStatus({
         state: "saved",
         message: "Saved to Google Sheets",
@@ -1486,18 +1504,37 @@ export function AdminStorefrontTab({
                 htmlFor="setting-support-wa"
                 className="block text-xs font-semibold text-slate-700 mb-1"
               >
-                Support WhatsApp Number (with country code)
+                WhatsApp Number (Direct Messages)
               </label>
-              <input
-                id="setting-support-wa"
-                type="tel"
-                value={draft.support_whatsapp}
-                onChange={(e) =>
-                  updateField("support_whatsapp", e.target.value)
-                }
-                placeholder="e.g., 918943182858"
-                className="w-full h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-[#009B9E]"
-              />
+              <div className="flex items-center gap-2">
+                <input
+                  id="setting-support-wa"
+                  data-testid="admin-whatsapp-number-input"
+                  type="tel"
+                  value={draft.support_whatsapp || DEFAULT_WHATSAPP_NUMBER}
+                  onChange={(e) =>
+                    updateField("support_whatsapp", e.target.value)
+                  }
+                  placeholder="8943182858 or 918943182858"
+                  className="flex-1 min-w-0 h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-[#009B9E]"
+                />
+                <a
+                  data-testid="admin-whatsapp-test-chat"
+                  href={buildWhatsAppUrl(
+                    draft.support_whatsapp || DEFAULT_WHATSAPP_NUMBER,
+                    "Hi! Testing ZOODI Collection direct WhatsApp chat."
+                  )}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 h-10 px-3 rounded-xl border border-[#009B9E]/40 bg-[#E6F6F6] hover:bg-[#d5f0f0] text-[#007F82] text-xs font-bold whitespace-nowrap transition shrink-0"
+                >
+                  <span>Test Chat</span>
+                  <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                </a>
+              </div>
+              <p className="text-[11px] text-slate-500 mt-1">
+                10-digit Indian mobile (auto-adds 91) or 11–15 digits with country code. Spaces, +, dashes, and brackets are stripped automatically.
+              </p>
             </div>
 
             <div>

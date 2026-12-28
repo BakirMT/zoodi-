@@ -3,6 +3,7 @@ import { FileText, Mail, MapPin, ShieldCheck, Truck, Undo2, X } from "lucide-rea
 import { CONFIG } from "../config";
 import type { StorefrontSettings } from "../types";
 import { isSettingTrue } from "../utils/settingsUtils";
+import { buildWhatsAppUrl, normalizeWhatsAppNumber } from "../utils/whatsappUtils";
 import { WhatsAppIcon } from "./WhatsAppIcon";
 
 export type PolicyModalType =
@@ -30,12 +31,11 @@ export function PolicyModal({ type, settings, onClose }: PolicyModalProps) {
 
   if (!type) return null;
 
-  const waNumber =
-    (settings.support_whatsapp || CONFIG.WHATSAPP_NUMBER).replace(/\D/g, "") ||
-    CONFIG.WHATSAPP_NUMBER;
-  const waHref = `https://wa.me/${waNumber}?text=${encodeURIComponent(
+  const waNumber = normalizeWhatsAppNumber(settings.support_whatsapp);
+  const waHref = buildWhatsAppUrl(
+    settings.support_whatsapp,
     `Hello ${CONFIG.STORE_NAME}, I need help with my order.`
-  )}`;
+  );
   const email = settings.support_email.trim();
   const location = settings.store_location.trim() || "Mannarkkad, Kerala";
   const deliveryCharge = settings.delivery_charge_inr || "60";

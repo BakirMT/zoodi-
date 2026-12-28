@@ -11,6 +11,7 @@ import {
   parseColorImages,
   parseColorList,
 } from "./colorUtils";
+import { buildWhatsAppUrl } from "./whatsappUtils";
 
 const BASE_META_FIELDS = new Set([
   "category",
@@ -891,7 +892,6 @@ export function buildWhatsAppOrderUrl(
   const grandTotal =
     extras?.grandTotal ??
     Math.max(0, totals.subtotal - couponDiscount) + deliveryCharge;
-  const waNumber = (extras?.supportWhatsApp || CONFIG.WHATSAPP_NUMBER).replace(/\D/g, "") || CONFIG.WHATSAPP_NUMBER;
 
   const lines: string[] = [
     `New Order - ${CONFIG.STORE_NAME}`,
@@ -963,8 +963,7 @@ export function buildWhatsAppOrderUrl(
     ...(customer?.deliveryNote?.trim() ? [`Delivery Note: ${customer.deliveryNote.trim()}`] : [])
   );
 
-  const text = encodeURIComponent(lines.join("\n"));
-  return `https://wa.me/${waNumber}?text=${text}`;
+  return buildWhatsAppUrl(extras?.supportWhatsApp || undefined, lines.join("\n"));
 }
 
 export function buildWhatsAppProductUrl(
@@ -984,5 +983,5 @@ export function buildWhatsAppProductUrl(
     .filter((line) => line !== null)
     .join("\n");
 
-  return `https://wa.me/${CONFIG.WHATSAPP_NUMBER}?text=${encodeURIComponent(message)}`;
+  return buildWhatsAppUrl(undefined, message);
 }

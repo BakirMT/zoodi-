@@ -5,6 +5,7 @@ import type {
   Product,
   RawSheetRecord,
 } from "../types";
+import { buildWhatsAppUrl } from "./whatsappUtils";
 
 export const ORDER_STATUSES: OrderStatus[] = [
   "Pending",
@@ -346,10 +347,8 @@ export function moveImageToCover(urls: string[], index: number): string[] {
 }
 
 export function buildCustomerWhatsAppHref(phone: string, orderId: string): string {
-  const digits = phone.replace(/\D/g, "");
-  const international = digits.length === 10 ? `91${digits}` : digits;
-  const text = encodeURIComponent(
+  return buildWhatsAppUrl(
+    phone,
     `Hello! Regarding your ZOODI Collection order *${orderId}*:`
   );
-  return `https://wa.me/${international}?text=${text}`;
 }
