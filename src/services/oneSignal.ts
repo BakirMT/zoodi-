@@ -80,9 +80,9 @@ export function initOneSignalOnce(): void {
     try {
       await OneSignal.init({
         appId,
-        serviceWorkerPath: "sw.js",
+        serviceWorkerPath: "OneSignalSDKWorker.js",
         serviceWorkerParam: { scope: "/" },
-        allowLocalhostAsSecureOrigin: true,
+        ...(import.meta.env.DEV ? { allowLocalhostAsSecureOrigin: true } : {}),
         notifyButton: { enable: false },
         promptOptions: {
           slidedown: {
