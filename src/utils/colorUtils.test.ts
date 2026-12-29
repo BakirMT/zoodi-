@@ -30,24 +30,53 @@ describe("colorUtils", () => {
     assert.equal(formatColorListCsv([]), "");
   });
 
-  it("parses and formats color image maps safely", () => {
-    const raw =
+  it("parses and formats legacy single-image and multi-image color maps safely", () => {
+    const legacyRaw =
       "Black: https://res.cloudinary.com/demo/black.jpg | Maroon:https://res.cloudinary.com/demo/maroon.jpg | Invalid";
-    const parsed = parseColorImages(raw);
-    assert.deepEqual(parsed, {
-      Black: "https://res.cloudinary.com/demo/black.jpg",
-      Maroon: "https://res.cloudinary.com/demo/maroon.jpg",
+    const parsedLegacy = parseColorImages(legacyRaw);
+    assert.deepEqual(parsedLegacy, {
+      Black: ["https://res.cloudinary.com/demo/black.jpg"],
+      Maroon: ["https://res.cloudinary.com/demo/maroon.jpg"],
     });
     assert.equal(
-      getColorImageUrl(parsed, "black"),
+      getColorImageUrl(parsedLegacy, "black"),
       "https://res.cloudinary.com/demo/black.jpg"
     );
-    assert.equal(getColorImageUrl(parsed, "Green"), "");
+    assert.equal(getColorImageUrl(parsedLegacy, "Green"), "");
     assert.equal(
-      formatColorImages(parsed),
+      formatColorImages(parsedLegacy),
       "Black: https://res.cloudinary.com/demo/black.jpg | Maroon: https://res.cloudinary.com/demo/maroon.jpg"
     );
     assert.equal(formatColorImages({}), "");
+
+    const multiRaw =
+      "Black: https://res.cloudinary.com/demo/image/upload/w_800,q_auto/b1.jpg, https://res.cloudinary.com/demo/image/upload/w_800,q_auto/b2.jpg, https://res.cloudinary.com/demo/image/upload/w_800,q_auto/b1.jpg | Blue: https://example.com/blue1.jpg\nhttps://example.com/blue2.jpg | black: https://example.com/b3.jpg | Bad: javascript:alert(1)";
+    const parsedMulti = parseColorImages(multiRaw);
+    assert.deepEqual(parsedMulti, {
+      Black: [
+        "https://res.cloudinary.com/demo/image/upload/w_800,q_auto/b1.jpg",
+        "https://res.cloudinary.com/demo/image/upload/w_800,q_auto/b2.jpg",
+        "https://example.com/b3.jpg",
+      ],
+      Blue: ["https://example.com/blue1.jpg", "https://example.com/blue2.jpg"],
+    });
+    assert.equal(
+      getColorImageUrl(parsedMulti, "BLACK"),
+      "https://res.cloudinary.com/demo/image/upload/w_800,q_auto/b1.jpg"
+    );
+    assert.equal(
+      formatColorImages(parsedMulti),
+      "Black: https://res.cloudinary.com/demo/image/upload/w_800,q_auto/b1.jpg, https://res.cloudinary.com/demo/image/upload/w_800,q_auto/b2.jpg, https://example.com/b3.jpg | Blue: https://example.com/blue1.jpg, https://example.com/blue2.jpg"
+    );
+
+    const parsedObj = parseColorImages({
+      Green: ["https://example.com/g1.jpg", "https://example.com/g2.jpg", ""],
+      Red: "https://example.com/r1.jpg, https://example.com/r2.jpg",
+    });
+    assert.deepEqual(parsedObj, {
+      Green: ["https://example.com/g1.jpg", "https://example.com/g2.jpg"],
+      Red: ["https://example.com/r1.jpg", "https://example.com/r2.jpg"],
+    });
   });
 
   it("checks out-of-stock colors case-insensitively", () => {

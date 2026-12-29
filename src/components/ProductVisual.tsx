@@ -18,7 +18,7 @@ export function ProductVisual({
   compact = false,
 }: ProductVisualProps) {
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
-  const sheetSrc = (imageUrl ?? product.images[0] ?? "").trim();
+  const sheetSrc = (imageUrl?.trim() || product.images[0] || "").trim();
   const activeSrc = sheetSrc && failedUrl !== sheetSrc ? sheetSrc : "";
 
   return (

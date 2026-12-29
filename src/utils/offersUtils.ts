@@ -385,20 +385,147 @@ export function isLowStock(
   );
 }
 
+export function getNormalizedProductId(product: Product): string {
+  const raw = (product.raw ?? {}) as Record<string, unknown>;
+  const candidate =
+    product.id ||
+    raw["Product ID"] ||
+    raw["product id"] ||
+    raw.productId ||
+    raw.ID ||
+    raw.id ||
+    "";
+  return String(candidate).trim();
+}
+
+function normalizeToken(raw: unknown): string {
+  return String(raw ?? "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .toLowerCase();
+}
+
+function readRawFieldByAliases(
+  product: Product,
+  aliases: string[]
+): string {
+  const raw = (product.raw ?? {}) as Record<string, unknown>;
+  const entries = Object.entries(raw);
+  if (entries.length === 0) return "";
+  const wanted = new Set(aliases.map((a) => a.toLowerCase()));
+  for (const [key, value] of entries) {
+    const normalizedKey = key.trim().toLowerCase().replace(/[\s_-]+/g, "");
+    if (wanted.has(normalizedKey)) {
+      const text = String(value ?? "").trim();
+      if (text) return text;
+    }
+  }
+  return "";
+}
+
+function getProductCategoryToken(product: Product): string {
+  return normalizeToken(
+    product.category || readRawFieldByAliases(product, ["category", "cat"])
+  );
+}
+
+function getProductFashionSectionToken(product: Product): string {
+  return normalizeToken(
+    product.fashionSection ||
+      readRawFieldByAliases(product, [
+        "fashionsection",
+        "section",
+        "gendersection",
+      ])
+  );
+}
+
+function getProductSubCategoryToken(product: Product): string {
+  return normalizeToken(
+    product.subCategory ||
+      readRawFieldByAliases(product, ["subcategory", "subcat", "itemtype"])
+  );
+}
+
+function getProductTagSet(product: Product): Set<string> {
+  const set = new Set<string>();
+  const rawTags =
+    Array.isArray(product.tags) && product.tags.length > 0
+      ? product.tags.join(",")
+      : readRawFieldByAliases(product, ["tags", "tag"]);
+  rawTags
+    .split(",")
+    .map((t) => normalizeToken(t))
+    .filter(Boolean)
+    .forEach((t) => set.add(t));
+  return set;
+}
+
+function hasOverlappingTag(a: Set<string>, b: Set<string>): boolean {
+  if (a.size === 0 || b.size === 0) return false;
+  for (const tag of a) {
+    if (b.has(tag)) return true;
+  }
+  return false;
+}
+
+/**
+ * Ranks published related products by strict similarity priority with no duplicates:
+ * 1. Same Category + same Fashion Section (when present) + same Sub-Category
+ * 2. Same Category + same Sub-Category (even if Fashion Section differs/empty/Unisex)
+ * 3. Same Category + (same Fashion Section OR overlapping comma-separated Tags)
+ * 4. Same Category (fallback to fill up to `limit`)
+ */
 export function getRelatedProducts(
   product: Product,
   allProducts: Product[],
-  limit = 4
+  limit = 8
 ): Product[] {
-  const cat = product.category.trim().toLowerCase();
-  return allProducts
-    .filter(
-      (p) =>
-        p.isPublished &&
-        p.id !== product.id &&
-        p.category.trim().toLowerCase() === cat
-    )
-    .slice(0, limit);
+  const activeId = getNormalizedProductId(product).toLowerCase();
+  const activeCat = getProductCategoryToken(product);
+  const activeSection = getProductFashionSectionToken(product);
+  const activeSub = getProductSubCategoryToken(product);
+  const activeTags = getProductTagSet(product);
+
+  if (!activeCat) return [];
+
+  const tier1: Product[] = [];
+  const tier2: Product[] = [];
+  const tier3: Product[] = [];
+  const tier4: Product[] = [];
+  const seenIds = new Set<string>();
+  if (activeId) seenIds.add(activeId);
+
+  for (const candidate of allProducts) {
+    if (!candidate.isPublished) continue;
+    const candidateId = getNormalizedProductId(candidate).toLowerCase();
+    if (candidateId && seenIds.has(candidateId)) continue;
+
+    const candCat = getProductCategoryToken(candidate);
+    if (candCat !== activeCat) continue;
+
+    const candSection = getProductFashionSectionToken(candidate);
+    const candSub = getProductSubCategoryToken(candidate);
+    const candTags = getProductTagSet(candidate);
+
+    const sameSub = Boolean(activeSub) && candSub === activeSub;
+    const sameSection = Boolean(activeSection) && candSection === activeSection;
+    const sharesTags = hasOverlappingTag(activeTags, candTags);
+
+    if (candidateId) seenIds.add(candidateId);
+
+    if (sameSub && sameSection) {
+      tier1.push(candidate);
+    } else if (sameSub) {
+      tier2.push(candidate);
+    } else if (sameSection || sharesTags) {
+      tier3.push(candidate);
+    } else {
+      tier4.push(candidate);
+    }
+  }
+
+  return [...tier1, ...tier2, ...tier3, ...tier4].slice(0, limit);
 }
 
 export function parseCouponsData(raw: unknown): CouponCode[] {

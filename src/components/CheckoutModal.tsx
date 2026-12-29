@@ -27,6 +27,7 @@ import {
   calculateDeliverySummary,
   formatFullAddress,
 } from "../utils/addressUtils";
+import { getColorImageUrl } from "../utils/colorUtils";
 import {
   calculateEventSubtotal,
   evaluateCoupon,
@@ -615,6 +616,12 @@ export function CheckoutModal({
                         <div className="w-14 h-14 rounded-xl overflow-hidden border border-[#E2E8F0] bg-white shrink-0">
                           <ProductVisual
                             product={item.product}
+                            imageUrl={
+                              getColorImageUrl(
+                                item.product.colorImages,
+                                item.selectedColor
+                              ) || undefined
+                            }
                             alt={item.product.name}
                             className="w-full h-full"
                             compact

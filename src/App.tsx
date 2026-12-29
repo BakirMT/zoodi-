@@ -1889,6 +1889,7 @@ export default function App() {
 
       {selectedProduct && (
         <ProductDetailView
+          key={selectedProduct.id}
           product={selectedProduct}
           settings={settings}
           events={events}

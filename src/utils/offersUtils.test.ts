@@ -54,11 +54,11 @@ function makeProduct(overrides: Partial<Product>): Product {
     outOfStockColors: [],
     images: [],
     rawImageField: "",
-    tags: [],
+    tags: overrides.tags ?? [],
     specs: [],
     eventId: overrides.eventId ?? "",
     eventPrice: overrides.eventPrice ?? null,
-    raw: {},
+    raw: overrides.raw ?? {},
   };
 }
 
@@ -235,17 +235,53 @@ test("isLowStock and getRelatedProducts behave as expected", () => {
   assert.equal(isLowStock({ inStock: true, stockQuantity: 6 }), false);
   assert.equal(isLowStock({ inStock: false, stockQuantity: 2 }), false);
 
-  const base = makeProduct({ id: "A", category: "Fashion" });
+  const base = makeProduct({
+    id: "ZD-TRK-01",
+    category: "Fashion",
+    fashionSection: "Men",
+    subCategory: "Track Pant",
+    tags: ["Trending", "Athleisure"],
+  });
   const pool = [
-    base,
-    makeProduct({ id: "B", category: "Fashion" }),
-    makeProduct({ id: "C", category: "Perfume" }),
-    makeProduct({ id: "D", category: "Fashion", isPublished: false }),
-    makeProduct({ id: "E", category: "Fashion" }),
+    // Exact same ID in different casing — must be excluded
+    makeProduct({ id: "zd-trk-01", category: "Fashion", fashionSection: "Men", subCategory: "Track Pant" }),
+    // Tier 4: same category only
+    makeProduct({ id: "T4-SAREE", category: "Fashion", fashionSection: "Women", subCategory: "Saree", tags: [] }),
+    // Tier 3 (section match)
+    makeProduct({ id: "T3-SHIRT", category: "Fashion", fashionSection: "Men", subCategory: "Shirt", tags: [] }),
+    // Tier 3 (tag match)
+    makeProduct({ id: "T3-TAG", category: "Fashion", fashionSection: "Women", subCategory: "Kurta", tags: ["athleisure"] }),
+    // Tier 2: same category + sub-category (different/empty section)
+    makeProduct({ id: "T2-UNISEX", category: "Fashion", fashionSection: "Unisex", subCategory: "track pant" }),
+    makeProduct({
+      id: "T2-ALIAS",
+      category: "Fashion",
+      fashionSection: "",
+      subCategory: "",
+      raw: { "Sub_Category": "Track Pant" },
+    }),
+    // Tier 1: same category + section + sub-category (including raw alias)
+    makeProduct({ id: "T1-MEN-TRK", category: "fashion", fashionSection: "men", subCategory: "Track Pant" }),
+    makeProduct({
+      id: "T1-ALIAS",
+      category: "Fashion",
+      fashionSection: "",
+      subCategory: "",
+      raw: { section: "Men", subcategory: "track pant" },
+    }),
+    // Excluded: different category or Draft
+    makeProduct({ id: "PERF-1", category: "Perfume", tags: ["Trending"] }),
+    makeProduct({ id: "DRAFT-1", category: "Fashion", fashionSection: "Men", subCategory: "Track Pant", isPublished: false }),
   ];
+
   assert.deepEqual(
-    getRelatedProducts(base, pool, 4).map((p) => p.id),
-    ["B", "E"]
+    getRelatedProducts(base, pool, 8).map((p) => p.id),
+    ["T1-MEN-TRK", "T1-ALIAS", "T2-UNISEX", "T2-ALIAS", "T3-SHIRT", "T3-TAG", "T4-SAREE"]
+  );
+  // Respects limit
+  assert.deepEqual(
+    getRelatedProducts(base, pool, 3).map((p) => p.id),
+    ["T1-MEN-TRK", "T1-ALIAS", "T2-UNISEX"]
   );
 });
 

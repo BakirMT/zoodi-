@@ -210,63 +210,17 @@ export function formatColorListCsv(colors: string[]): string {
   return parseColorList(colors.join(",")).join(", ");
 }
 
-/**
- * Parses `Color Images` cell formatted as `ColorName: URL | ColorName: URL`
- * (also supports newline-separated pairs).
- */
-export function parseColorImages(rawValue: unknown): Record<string, string> {
-  const raw = cleanString(rawValue);
-  if (!raw) return {};
-  const map: Record<string, string> = {};
-
-  for (const chunk of raw.split(/[|\n]+/)) {
-    const trimmed = chunk.trim();
-    if (!trimmed) continue;
-    const colonIdx = trimmed.indexOf(":");
-    if (colonIdx <= 0) continue;
-    const colorName = trimmed.slice(0, colonIdx).trim();
-    const url = trimmed.slice(colonIdx + 1).trim();
-    if (!colorName || !isSafeUrl(url)) continue;
-    map[colorName] = url;
-  }
-  return map;
-}
-
-function isSafeUrl(url: string): boolean {
-  const trimmed = url.trim();
-  if (!trimmed) return false;
-  if (trimmed.startsWith("/")) return true;
-  try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === "https:" || parsed.protocol === "http:";
-  } catch {
-    return false;
-  }
-}
-
-export function formatColorImages(
-  colorImages: Record<string, string>
-): string {
-  return Object.entries(colorImages)
-    .map(([color, url]) => [color.trim(), url.trim()] as const)
-    .filter(([color, url]) => Boolean(color && url && isSafeUrl(url)))
-    .map(([color, url]) => `${color}: ${url}`)
-    .join(" | ");
-}
-
-export function getColorImageUrl(
-  colorImages: Record<string, string>,
-  colorName?: string
-): string {
-  const target = (colorName ?? "").trim().toLowerCase();
-  if (!target) return "";
-  for (const [key, url] of Object.entries(colorImages)) {
-    if (key.trim().toLowerCase() === target && url.trim()) {
-      return url.trim();
-    }
-  }
-  return "";
-}
+export {
+  getColorImageUrl,
+  getColorImageUrls,
+  getPrimaryColorImageUrl,
+  isSafeImageUrl,
+  parseColorImageUrlList,
+  parseColorImages,
+  serializeColorImages,
+  serializeColorImages as formatColorImages,
+  type ColorImagesMap,
+} from "./colorImages";
 
 export function isColorOutOfStock(
   outOfStockColors: string[],

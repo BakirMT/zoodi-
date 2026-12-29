@@ -14,6 +14,7 @@ import type {
   SavedAddress,
 } from "../types";
 import { ORDER_STATUSES, PAYMENT_STATUSES } from "./adminUtils";
+import { getColorImageUrl } from "./colorUtils";
 import { resolveProductPricing } from "./offersUtils";
 import { formatCartItemVariant } from "./productUtils";
 
@@ -185,7 +186,10 @@ export function toFirestoreCartDoc(
   return {
     productId: item.product.id.trim(),
     name: item.product.name.trim(),
-    image: item.product.images[0] ?? "",
+    image:
+      getColorImageUrl(item.product.colorImages, item.selectedColor) ||
+      item.product.images[0] ||
+      "",
     price,
     regularPrice,
     qty: Math.max(1, Math.floor(item.quantity || 1)),

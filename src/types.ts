@@ -128,7 +128,7 @@ export interface Product {
   rawImageField: string;
   sizes: string[];
   colors: string[];
-  colorImages: Record<string, string>;
+  colorImages: Record<string, string[]>;
   outOfStockColors: string[];
   specs: ProductSpec[];
   raw: RawSheetRecord;

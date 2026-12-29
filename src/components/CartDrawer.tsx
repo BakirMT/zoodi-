@@ -20,6 +20,7 @@ import type {
   StorefrontSettings,
 } from "../types";
 import { calculateDeliverySummary } from "../utils/addressUtils";
+import { getColorImageUrl } from "../utils/colorUtils";
 import {
   calculateEventSubtotal,
   evaluateCoupon,
@@ -249,6 +250,12 @@ export function CartDrawer({
                   <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-xl overflow-hidden shrink-0 border border-[#E2E8F0]">
                     <ProductVisual
                       product={item.product}
+                      imageUrl={
+                        getColorImageUrl(
+                          item.product.colorImages,
+                          item.selectedColor
+                        ) || undefined
+                      }
                       alt={item.product.name}
                       className="w-full h-full"
                     />

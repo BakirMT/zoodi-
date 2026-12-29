@@ -12,13 +12,14 @@ import {
 } from "lucide-react";
 import type { EventOffer, Product, StorefrontSettings } from "../types";
 import {
-  getColorImageUrl,
+  getColorImageUrls,
   isColorOutOfStock,
   resolveColorSwatch,
 } from "../utils/colorUtils";
 import {
   buildWhatsAppSupportUrl,
   getEventCountdown,
+  getNormalizedProductId,
   getRelatedProducts,
   isLowStock,
   resolveProductPricing,
@@ -62,6 +63,7 @@ export function ProductDetailView({
   onBuyNow,
   onShare,
 }: ProductDetailViewProps) {
+  const activeProductId = getNormalizedProductId(product);
   const available = isProductAvailable(product);
   const hasMultipleSizes = product.sizes.length > 1;
   const hasMultipleColors = product.colors.length > 1;
@@ -75,21 +77,25 @@ export function ProductDetailView({
   });
   const [variantError, setVariantError] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
-  const [overridePhotoUrl, setOverridePhotoUrl] = useState<string>("");
   const [sizeGuideOpen, setSizeGuideOpen] = useState(false);
   const [now, setNow] = useState<number>(() => Date.now());
   const touchStartX = useRef<number | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setActiveIndex(0);
-    setOverridePhotoUrl("");
     setVariantError("");
     setSizeGuideOpen(false);
+    setNow(Date.now());
     setSelectedSize(product.sizes.length === 1 ? product.sizes[0] : undefined);
     setSelectedColor(
       product.colors.length === 1 ? product.colors[0] : undefined
     );
-  }, [product]);
+    scrollContainerRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    // Reset cleanly whenever the active product ID changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeProductId]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -99,10 +105,18 @@ export function ProductDetailView({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onClose, sizeGuideOpen]);
 
+  const activeColorGallery = useMemo(
+    () =>
+      selectedColor ? getColorImageUrls(product.colorImages, selectedColor) : [],
+    [product.colorImages, selectedColor]
+  );
+
   const galleryItems = useMemo(() => {
-    const base = product.images.length > 0 ? [...product.images] : [""];
-    return base;
-  }, [product.images]);
+    if (activeColorGallery.length > 0) {
+      return activeColorGallery;
+    }
+    return product.images.length > 0 ? [...product.images] : [""];
+  }, [activeColorGallery, product.images]);
 
   const pricing = useMemo(
     () => resolveProductPricing(product, events, now),
@@ -121,11 +135,26 @@ export function ProductDetailView({
   const lowStock = isLowStock(product);
   const isFashion = product.category.trim().toLowerCase() === "fashion";
   const relatedProducts = useMemo(
-    () => getRelatedProducts(product, allProducts, 4),
+    () => getRelatedProducts(product, allProducts, 8),
     [product, allProducts]
   );
 
-  const activePhotoUrl = overridePhotoUrl || galleryItems[activeIndex] || "";
+  const handleOpenRelatedProduct = (candidate: Product) => {
+    if (!onSelectProduct) return;
+    const targetId = getNormalizedProductId(candidate).toLowerCase();
+    const resolved =
+      allProducts.find(
+        (p) =>
+          p.isPublished && getNormalizedProductId(p).toLowerCase() === targetId
+      ) ?? candidate;
+    if (!resolved.isPublished) return;
+    onSelectProduct(resolved);
+    scrollContainerRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const safeIndex = activeIndex < galleryItems.length ? activeIndex : 0;
+  const activePhotoUrl = galleryItems[safeIndex] || "";
   const hasMultiple = galleryItems.length > 1;
   const hasDiscount =
     pricing.originalPrice !== null &&
@@ -151,18 +180,7 @@ export function ProductDetailView({
   const handleSelectColor = (color: string) => {
     setSelectedColor(color);
     setVariantError("");
-    const mappedUrl = getColorImageUrl(product.colorImages, color);
-    if (mappedUrl) {
-      const existingIdx = galleryItems.findIndex((u) => u === mappedUrl);
-      if (existingIdx >= 0) {
-        setOverridePhotoUrl("");
-        setActiveIndex(existingIdx);
-      } else {
-        setOverridePhotoUrl(mappedUrl);
-      }
-    } else {
-      setOverridePhotoUrl("");
-    }
+    setActiveIndex(0);
   };
 
   const handleSelectSize = (size: string) => {
@@ -222,17 +240,17 @@ export function ProductDetailView({
   };
 
   const goPrev = () => {
-    setOverridePhotoUrl("");
-    setActiveIndex((prev) =>
-      prev === 0 ? galleryItems.length - 1 : prev - 1
-    );
+    setActiveIndex((prev) => {
+      const current = prev < galleryItems.length ? prev : 0;
+      return current === 0 ? galleryItems.length - 1 : current - 1;
+    });
   };
 
   const goNext = () => {
-    setOverridePhotoUrl("");
-    setActiveIndex((prev) =>
-      prev === galleryItems.length - 1 ? 0 : prev + 1
-    );
+    setActiveIndex((prev) => {
+      const current = prev < galleryItems.length ? prev : 0;
+      return current === galleryItems.length - 1 ? 0 : current + 1;
+    });
   };
 
   const handleTouchStart = (e: React.TouchEvent) => {
@@ -263,7 +281,10 @@ export function ProductDetailView({
         aria-hidden="true"
       />
 
-      <div className="relative z-10 w-full h-full md:h-auto md:max-h-[90vh] md:max-w-5xl bg-white md:rounded-3xl md:shadow-2xl flex flex-col overflow-hidden">
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="relative z-10 w-full h-full md:h-auto md:max-h-[90vh] md:max-w-5xl bg-white md:rounded-3xl md:shadow-2xl flex flex-col overflow-hidden"
+      >
         {/* Top bar */}
         <div className="shrink-0 h-14 px-3 sm:px-5 border-b border-[#E2E8F0] flex items-center justify-between bg-white">
           <button
@@ -304,8 +325,11 @@ export function ProductDetailView({
         </div>
 
         {/* Scrollable body */}
-        <div className="flex-1 overflow-y-auto">
-          <div className="grid grid-cols-1 md:grid-cols-12 md:gap-8">
+        <div
+          ref={scrollContainerRef}
+          className="flex-1 overflow-y-auto"
+        >
+          <div key={activeProductId} className="grid grid-cols-1 md:grid-cols-12 md:gap-8">
             {/* Image Gallery Column */}
             <div className="md:col-span-6 bg-[#F4F6F8] md:bg-transparent md:p-6 md:pr-0">
               <div
@@ -315,11 +339,11 @@ export function ProductDetailView({
               >
                 <ProductVisual
                   product={product}
-                  imageUrl={activePhotoUrl}
+                  imageUrl={activePhotoUrl || undefined}
                   alt={
                     selectedColor
                       ? `${product.name} - ${selectedColor}`
-                      : `${product.name} view ${activeIndex + 1}`
+                      : `${product.name} view ${safeIndex + 1}`
                   }
                   className="w-full h-full"
                 />
@@ -351,19 +375,16 @@ export function ProductDetailView({
                   </>
                 )}
 
-                {hasMultiple && !overridePhotoUrl && (
+                {hasMultiple && (
                   <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-1.5 bg-[#132238]/60 backdrop-blur-sm px-2.5 py-1 rounded-full">
                     {galleryItems.map((_, idx) => (
                       <button
                         key={idx}
                         type="button"
-                        onClick={() => {
-                          setOverridePhotoUrl("");
-                          setActiveIndex(idx);
-                        }}
+                        onClick={() => setActiveIndex(idx)}
                         aria-label={`View image ${idx + 1}`}
                         className={`h-1.5 rounded-full transition-all cursor-pointer ${
-                          idx === activeIndex ? "w-5 bg-white" : "w-1.5 bg-white/50"
+                          idx === safeIndex ? "w-5 bg-white" : "w-1.5 bg-white/50"
                         }`}
                       />
                     ))}
@@ -376,23 +397,20 @@ export function ProductDetailView({
                 <div className="flex items-center justify-center gap-2.5 p-3 md:px-0 md:pt-4 overflow-x-auto no-scrollbar">
                   {galleryItems.map((imgUrl, idx) => (
                     <button
-                      key={`${imgUrl}-${idx}`}
+                      key={`${activeProductId}-${selectedColor || "all"}-${imgUrl}-${idx}`}
                       type="button"
-                      onClick={() => {
-                        setOverridePhotoUrl("");
-                        setActiveIndex(idx);
-                      }}
+                      onClick={() => setActiveIndex(idx)}
                       aria-label={`Select thumbnail ${idx + 1}`}
                       className={`w-14 h-14 sm:w-16 sm:h-16 rounded-xl overflow-hidden border-2 shrink-0 transition cursor-pointer ${
-                        !overridePhotoUrl && idx === activeIndex
+                        idx === safeIndex
                           ? "border-[#132238] shadow-sm"
                           : "border-[#E2E8F0] opacity-70 hover:opacity-100"
                       }`}
                     >
                       <ProductVisual
                         product={product}
-                        imageUrl={imgUrl}
-                        alt={`${product.name} thumbnail ${idx + 1}`}
+                        imageUrl={imgUrl || undefined}
+                        alt={`${product.name}${selectedColor ? ` - ${selectedColor}` : ""} thumbnail ${idx + 1}`}
                         className="w-full h-full"
                       />
                     </button>
@@ -744,11 +762,11 @@ export function ProductDetailView({
               <div className="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4">
                 {relatedProducts.map((rel) => (
                   <ProductCard
-                    key={rel.id}
+                    key={getNormalizedProductId(rel)}
                     product={rel}
                     events={events}
                     now={now}
-                    onOpen={onSelectProduct}
+                    onOpen={handleOpenRelatedProduct}
                     onQuickAdd={(p) => onAddToCart(p)}
                   />
                 ))}

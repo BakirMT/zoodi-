@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
+  ChevronLeft,
+  ChevronRight,
   CloudUpload,
   Eye,
   EyeOff,
@@ -35,14 +37,16 @@ import {
   type HomepageSectionTag,
 } from "../../utils/productUtils";
 import {
-  formatColorImages,
   formatColorListCsv,
+  getColorImageUrls,
   isColorOutOfStock,
   isValidHexColor,
   PRESET_COLOR_NAMES,
   resolveColorSwatch,
+  serializeColorImages,
   upsertColorPaletteEntry,
 } from "../../utils/colorUtils";
+import { dedupeSafeUrls, parseColorImageUrlList } from "../../utils/colorImages";
 import {
   getFashionSections,
   getSubCategoriesForSection,
@@ -108,11 +112,16 @@ export function AdminProductEditorTab({
   const [editorFashionSection, setEditorFashionSection] = useState("");
   const [editorSubCategory, setEditorSubCategory] = useState("");
   const [editorColors, setEditorColors] = useState<string[]>([]);
-  const [editorColorImages, setEditorColorImages] = useState<Record<string, string>>({});
+  const [editorColorImages, setEditorColorImages] = useState<
+    Record<string, string[]>
+  >({});
   const [editorOutOfStockColors, setEditorOutOfStockColors] = useState<string[]>([]);
   const [customColorName, setCustomColorName] = useState("");
   const [customColorHex, setCustomColorHex] = useState("#0D9488");
-  const [uploadingColorKey, setUploadingColorKey] = useState<string | null>(null);
+  const [colorUploadProgress, setColorUploadProgress] = useState<
+    Record<string, { current: number; total: number } | null>
+  >({});
+  const [colorUrlDrafts, setColorUrlDrafts] = useState<Record<string, string>>({});
   const colorFileRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [savingTagsById, setSavingTagsById] = useState<Record<string, boolean>>(
@@ -202,6 +211,8 @@ export function AdminProductEditorTab({
         setEditorSubCategory(fetched.subCategory);
         setEditorColors(fetched.colors);
         setEditorColorImages(fetched.colorImages);
+        setColorUploadProgress({});
+        setColorUrlDrafts({});
         setEditorOutOfStockColors(fetched.outOfStockColors);
         setBasicFields(split.basic);
         setSpecFields(split.specs);
@@ -220,6 +231,8 @@ export function AdminProductEditorTab({
         setEditorSubCategory("");
         setEditorColors([]);
         setEditorColorImages({});
+        setColorUploadProgress({});
+        setColorUrlDrafts({});
         setEditorOutOfStockColors([]);
         setBasicFields({});
         setSpecFields([]);
@@ -540,7 +553,7 @@ export function AdminProductEditorTab({
       // Always send "" when cleared so Google Sheets empties the cells cleanly
       updates["Color"] = formatColorListCsv(editorColors);
       updates["Color Count"] = editorColors.length > 0 ? editorColors.length : "";
-      updates["Color Images"] = formatColorImages(editorColorImages);
+      updates["Color Images"] = serializeColorImages(editorColorImages);
       updates["Out of Stock Colors"] = formatColorListCsv(
         editorOutOfStockColors.filter((oos) =>
           editorColors.some((c) => c.toLowerCase() === oos.toLowerCase())
@@ -1298,7 +1311,7 @@ export function AdminProductEditorTab({
                     2. Colors & Per-Color Photos
                   </h3>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Toggle colors, mark out-of-stock variants, and upload a dedicated photo per color.
+                    Toggle colors, mark out-of-stock variants, and upload multiple photos per color (first photo is Main).
                   </p>
                 </div>
                 <span className="text-xs font-bold text-[#007F82] bg-[#E6F6F6] px-2.5 py-1 rounded-lg tabular-nums">
@@ -1405,9 +1418,9 @@ export function AdminProductEditorTab({
                 </button>
               </div>
 
-              {/* Per-Color Stock & Photo Manager */}
+              {/* Per-Color Stock & Multi-Photo Manager */}
               {editorColors.length > 0 && (
-                <div className="space-y-2.5 pt-2 border-t border-[#F1F5F9]">
+                <div className="space-y-3 pt-2 border-t border-[#F1F5F9]">
                   {editorColors.map((colorName) => {
                     const swatch = resolveColorSwatch(
                       colorName,
@@ -1417,19 +1430,78 @@ export function AdminProductEditorTab({
                       editorOutOfStockColors,
                       colorName
                     );
-                    const currentUrl =
-                      Object.entries(editorColorImages).find(
-                        ([k]) => k.toLowerCase() === colorName.toLowerCase()
-                      )?.[1] ?? "";
-                    const isUploadingThis = uploadingColorKey === colorName;
+                    const colorUrls = getColorImageUrls(
+                      editorColorImages,
+                      colorName
+                    );
+                    const uploadState = colorUploadProgress[colorName] ?? null;
+                    const isUploadingThis = Boolean(uploadState);
+                    const urlDraft = colorUrlDrafts[colorName] ?? "";
+
+                    const updateColorUrls = (nextUrls: string[]) => {
+                      const cleaned = dedupeSafeUrls(nextUrls);
+                      setEditorColorImages((prev) => {
+                        const next: Record<string, string[]> = {};
+                        for (const [k, v] of Object.entries(prev)) {
+                          if (k.toLowerCase() !== colorName.toLowerCase()) {
+                            next[k] = v;
+                          }
+                        }
+                        if (cleaned.length > 0) {
+                          next[colorName] = cleaned;
+                        }
+                        return next;
+                      });
+                    };
+
+                    const appendColorUrls = (added: string[]) => {
+                      if (added.length === 0) return;
+                      setEditorColorImages((prev) => {
+                        const existing = getColorImageUrls(prev, colorName);
+                        const merged = dedupeSafeUrls([...existing, ...added]);
+                        const next: Record<string, string[]> = {};
+                        let replaced = false;
+                        for (const [k, v] of Object.entries(prev)) {
+                          if (k.toLowerCase() === colorName.toLowerCase()) {
+                            if (merged.length > 0) {
+                              next[colorName] = merged;
+                            }
+                            replaced = true;
+                          } else {
+                            next[k] = v;
+                          }
+                        }
+                        if (!replaced && merged.length > 0) {
+                          next[colorName] = merged;
+                        }
+                        return next;
+                      });
+                    };
+
+                    const handleAddUrlDraft = () => {
+                      const parsed = parseColorImageUrlList(urlDraft);
+                      if (parsed.length === 0) {
+                        onNotify(
+                          "error",
+                          `Enter a valid http(s) image URL for ${colorName}.`
+                        );
+                        return;
+                      }
+                      appendColorUrls(parsed);
+                      setColorUrlDrafts((prev) => ({
+                        ...prev,
+                        [colorName]: "",
+                      }));
+                    };
 
                     return (
                       <div
                         key={colorName}
-                        className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 space-y-2"
+                        data-testid={`editor-color-row-${colorName.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`}
+                        className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 space-y-2.5"
                       >
                         <div className="flex items-center justify-between gap-2 flex-wrap">
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
                             {swatch && (
                               <span
                                 className={`w-5 h-5 rounded-full border shrink-0 ${
@@ -1440,8 +1512,12 @@ export function AdminProductEditorTab({
                                 style={{ background: swatch.cssValue }}
                               />
                             )}
-                            <span className="text-xs font-bold text-[#132238]">
+                            <span className="text-xs font-bold text-[#132238] truncate">
                               {colorName}
+                            </span>
+                            <span className="text-[11px] font-semibold text-slate-500 tabular-nums shrink-0">
+                              {colorUrls.length}{" "}
+                              {colorUrls.length === 1 ? "image" : "images"}
                             </span>
                           </div>
 
@@ -1486,7 +1562,7 @@ export function AdminProductEditorTab({
                                   )
                                 );
                                 setEditorColorImages((prev) => {
-                                  const next: Record<string, string> = {};
+                                  const next: Record<string, string[]> = {};
                                   for (const [k, v] of Object.entries(prev)) {
                                     if (
                                       k.toLowerCase() !== colorName.toLowerCase()
@@ -1494,6 +1570,11 @@ export function AdminProductEditorTab({
                                       next[k] = v;
                                     }
                                   }
+                                  return next;
+                                });
+                                setColorUrlDrafts((prev) => {
+                                  const next = { ...prev };
+                                  delete next[colorName];
                                   return next;
                                 });
                               }}
@@ -1505,70 +1586,174 @@ export function AdminProductEditorTab({
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-2">
-                          {currentUrl && (
-                            <img
-                              src={currentUrl}
-                              alt={`${colorName} preview`}
-                              referrerPolicy="no-referrer"
-                              className="w-9 h-9 rounded-lg object-cover border border-[#E2E8F0] shrink-0 bg-white"
-                            />
-                          )}
+                        {/* Horizontal Thumbnail Strip */}
+                        {colorUrls.length > 0 && (
+                          <div className="flex items-start gap-2 overflow-x-auto pb-1">
+                            {colorUrls.map((url, idx) => (
+                              <div
+                                key={`${colorName}-${url}-${idx}`}
+                                className="relative shrink-0 w-20 rounded-lg border border-[#E2E8F0] bg-white overflow-hidden"
+                              >
+                                <div className="relative w-20 h-20 bg-slate-100">
+                                  <img
+                                    src={url}
+                                    alt={`${colorName} view ${idx + 1}`}
+                                    referrerPolicy="no-referrer"
+                                    className="w-full h-full object-cover"
+                                  />
+                                  {idx === 0 && (
+                                    <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-[#132238]/90 text-white text-[9px] font-bold leading-none pointer-events-none">
+                                      Main
+                                    </span>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      updateColorUrls(
+                                        colorUrls.filter((_, i) => i !== idx)
+                                      );
+                                    }}
+                                    aria-label={`Remove ${colorName} image ${idx + 1}`}
+                                    className="absolute top-1 right-1 w-5 h-5 rounded-full bg-white/95 hover:bg-rose-50 text-slate-600 hover:text-[#E11D5A] shadow-sm flex items-center justify-center cursor-pointer"
+                                  >
+                                    <X className="w-3 h-3" />
+                                  </button>
+                                </div>
+                                {colorUrls.length > 1 && (
+                                  <div className="flex items-center justify-between border-t border-[#E2E8F0] bg-[#F8FAFC] px-0.5 py-0.5">
+                                    <button
+                                      type="button"
+                                      disabled={idx === 0}
+                                      onClick={() => {
+                                        if (idx === 0) return;
+                                        const reordered = [...colorUrls];
+                                        [reordered[idx - 1], reordered[idx]] = [
+                                          reordered[idx],
+                                          reordered[idx - 1],
+                                        ];
+                                        updateColorUrls(reordered);
+                                      }}
+                                      aria-label={`Move ${colorName} image ${idx + 1} left`}
+                                      className="w-5 h-5 rounded hover:bg-slate-200 disabled:opacity-30 text-slate-600 flex items-center justify-center cursor-pointer disabled:cursor-not-allowed"
+                                    >
+                                      <ChevronLeft className="w-3 h-3" />
+                                    </button>
+                                    {idx > 0 ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          const reordered = [
+                                            colorUrls[idx],
+                                            ...colorUrls.filter(
+                                              (_, i) => i !== idx
+                                            ),
+                                          ];
+                                          updateColorUrls(reordered);
+                                        }}
+                                        aria-label={`Set ${colorName} image ${idx + 1} as Main`}
+                                        className="text-[9px] font-bold text-[#007F82] hover:underline cursor-pointer px-0.5"
+                                      >
+                                        Main
+                                      </button>
+                                    ) : (
+                                      <span className="text-[9px] font-semibold text-slate-400 tabular-nums">
+                                        #1
+                                      </span>
+                                    )}
+                                    <button
+                                      type="button"
+                                      disabled={idx === colorUrls.length - 1}
+                                      onClick={() => {
+                                        if (idx === colorUrls.length - 1) return;
+                                        const reordered = [...colorUrls];
+                                        [reordered[idx + 1], reordered[idx]] = [
+                                          reordered[idx],
+                                          reordered[idx + 1],
+                                        ];
+                                        updateColorUrls(reordered);
+                                      }}
+                                      aria-label={`Move ${colorName} image ${idx + 1} right`}
+                                      className="w-5 h-5 rounded hover:bg-slate-200 disabled:opacity-30 text-slate-600 flex items-center justify-center cursor-pointer disabled:cursor-not-allowed"
+                                    >
+                                      <ChevronRight className="w-3 h-3" />
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {/* Add URL + Multi-File Upload */}
+                        <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
                           <input
-                            type="url"
-                            aria-label={`${colorName} photo URL`}
-                            value={currentUrl}
-                            onChange={(e) => {
-                              const nextUrl = e.target.value;
-                              setEditorColorImages((prev) => {
-                                const next: Record<string, string> = {};
-                                for (const [k, v] of Object.entries(prev)) {
-                                  if (
-                                    k.toLowerCase() !== colorName.toLowerCase()
-                                  ) {
-                                    next[k] = v;
-                                  }
-                                }
-                                if (nextUrl.trim()) {
-                                  next[colorName] = nextUrl;
-                                }
-                                return next;
-                              });
+                            type="text"
+                            aria-label={`Add photo URL for ${colorName}`}
+                            value={urlDraft}
+                            onChange={(e) =>
+                              setColorUrlDrafts((prev) => ({
+                                ...prev,
+                                [colorName]: e.target.value,
+                              }))
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                handleAddUrlDraft();
+                              }
                             }}
-                            placeholder={`Photo URL for ${colorName}`}
-                            className="flex-1 min-w-0 h-9 px-2.5 rounded-lg border border-[#CBD5E1] bg-white text-xs text-[#132238] focus:outline-none focus:ring-2 focus:ring-[#009B9E]"
+                            placeholder={`Paste image URL(s) for ${colorName}`}
+                            className="flex-1 min-w-[160px] h-9 px-2.5 rounded-lg border border-[#CBD5E1] bg-white text-xs text-[#132238] focus:outline-none focus:ring-2 focus:ring-[#009B9E]"
                           />
+                          <button
+                            type="button"
+                            onClick={handleAddUrlDraft}
+                            className="h-9 px-2.5 rounded-lg border border-[#CBD5E1] bg-white hover:bg-slate-100 text-[#132238] text-[11px] font-bold shrink-0 cursor-pointer"
+                          >
+                            + Add URL
+                          </button>
                           <input
                             ref={(el) => {
                               colorFileRefs.current[colorName] = el;
                             }}
                             type="file"
                             accept="image/*"
+                            multiple
                             className="hidden"
                             onChange={async (e) => {
-                              const file = e.target.files?.[0];
-                              if (!file) return;
-                              setUploadingColorKey(colorName);
+                              const picked = e.target.files
+                                ? Array.from(e.target.files).filter((f) =>
+                                    f.type.startsWith("image/")
+                                  )
+                                : [];
+                              if (picked.length === 0) return;
+
+                              const uploadedUrls: string[] = [];
                               try {
-                                const url = await uploadImageToCloudinary(file);
-                                setEditorColorImages((prev) => {
-                                  const next: Record<string, string> = {};
-                                  for (const [k, v] of Object.entries(prev)) {
-                                    if (
-                                      k.toLowerCase() !==
-                                      colorName.toLowerCase()
-                                    ) {
-                                      next[k] = v;
-                                    }
-                                  }
-                                  next[colorName] = url;
-                                  return next;
-                                });
+                                for (let i = 0; i < picked.length; i++) {
+                                  setColorUploadProgress((prev) => ({
+                                    ...prev,
+                                    [colorName]: {
+                                      current: i + 1,
+                                      total: picked.length,
+                                    },
+                                  }));
+                                  const url = await uploadImageToCloudinary(
+                                    picked[i]
+                                  );
+                                  uploadedUrls.push(url);
+                                }
+                                appendColorUrls(uploadedUrls);
                                 onNotify(
                                   "success",
-                                  `Uploaded photo for ${colorName} — save changes to apply`
+                                  `Uploaded ${uploadedUrls.length} photo${
+                                    uploadedUrls.length === 1 ? "" : "s"
+                                  } for ${colorName} — save changes to apply`
                                 );
                               } catch (err) {
+                                if (uploadedUrls.length > 0) {
+                                  appendColorUrls(uploadedUrls);
+                                }
                                 onNotify(
                                   "error",
                                   err instanceof Error
@@ -1576,7 +1761,10 @@ export function AdminProductEditorTab({
                                     : "Upload failed."
                                 );
                               } finally {
-                                setUploadingColorKey(null);
+                                setColorUploadProgress((prev) => ({
+                                  ...prev,
+                                  [colorName]: null,
+                                }));
                                 const inp = colorFileRefs.current[colorName];
                                 if (inp) inp.value = "";
                               }
@@ -1595,7 +1783,11 @@ export function AdminProductEditorTab({
                             ) : (
                               <CloudUpload className="w-3 h-3" />
                             )}
-                            <span>Upload</span>
+                            <span>
+                              {uploadState
+                                ? `Uploading ${uploadState.current}/${uploadState.total}...`
+                                : "Upload"}
+                            </span>
                           </button>
                         </div>
                       </div>
