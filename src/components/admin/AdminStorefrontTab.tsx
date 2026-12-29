@@ -3,6 +3,8 @@ import {
   AlertCircle,
   Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   CloudUpload,
   ExternalLink,
   Footprints,
@@ -22,7 +24,23 @@ import {
 } from "lucide-react";
 import { CATEGORIES } from "../../config";
 import { uploadImageToCloudinary } from "../../services/api";
-import type { StorefrontSettings } from "../../types";
+import type {
+  HeroBannerSlide,
+  HeroSliderSettings,
+  StorefrontSettings,
+} from "../../types";
+import {
+  createEmptyHeroSlide,
+  HERO_BANNER_TARGET_OPTIONS,
+  HERO_INTERVAL_OPTIONS,
+  isCustomHeroTarget,
+  MAX_HERO_SLIDES,
+  moveHeroSlide,
+  parseHeroBannersData,
+  parseHeroSliderSettings,
+  serializeHeroBannersData,
+  serializeHeroSliderSettings,
+} from "../../utils/heroBannerUtils";
 import {
   DEFAULT_WHATSAPP_NUMBER,
   buildWhatsAppUrl,
@@ -31,8 +49,8 @@ import {
 import {
   addSubCategory,
   CATEGORY_IMAGE_KEY_MAP,
+  DEFAULT_HERO_IMAGE_URL,
   formatSubCategoriesCsv,
-  HERO_TARGET_OPTIONS,
   isSafeHttpOrRelativeUrl,
   isSettingTrue,
   mergeSubCategoriesUnion,
@@ -81,6 +99,14 @@ export function AdminStorefrontTab({
   onNotify,
 }: AdminStorefrontTabProps) {
   const [draft, setDraft] = useState<StorefrontSettings>(settings);
+  const [slidesDraft, setSlidesDraft] = useState<HeroBannerSlide[]>(() =>
+    parseHeroBannersData(settings)
+  );
+  const [sliderDraft, setSliderDraft] = useState<HeroSliderSettings>(() =>
+    parseHeroSliderSettings(settings.HERO_SLIDER_SETTINGS)
+  );
+  const [activeSlideIdx, setActiveSlideIdx] = useState(0);
+  const [previewAutoPlay, setPreviewAutoPlay] = useState(false);
   const [heroUploading, setHeroUploading] = useState(false);
   const [heroUploadPct, setHeroUploadPct] = useState(0);
   const [catUploadingKey, setCatUploadingKey] = useState<string | null>(null);
@@ -141,12 +167,60 @@ export function AdminStorefrontTab({
   // Sync draft when fresh settings finish loading from Sheet
   useEffect(() => {
     setDraft(settings);
+    const nextSlides = parseHeroBannersData(settings);
+    setSlidesDraft(nextSlides);
+    setActiveSlideIdx((prev) => Math.min(prev, Math.max(0, nextSlides.length - 1)));
+    setSliderDraft(parseHeroSliderSettings(settings.HERO_SLIDER_SETTINGS));
     setThreeLevelDraft(parseSubCategories(settings.three_level_categories));
     setSectionsDraft(parseSubCategories(settings.fashion_sections));
     setMenSubCats(parseSubCategories(settings.subcategories_men));
     setWomenSubCats(parseSubCategories(settings.subcategories_women));
     setKidsSubCats(parseSubCategories(settings.subcategories_kids));
   }, [settings]);
+
+  const safeSlideIdx =
+    slidesDraft.length > 0
+      ? Math.min(Math.max(0, activeSlideIdx), slidesDraft.length - 1)
+      : 0;
+  const activeSlide = slidesDraft[safeSlideIdx] ?? createEmptyHeroSlide();
+
+  const updateSlideAt = (
+    idx: number,
+    patch: Partial<HeroBannerSlide>
+  ) => {
+    setSlidesDraft((prev) =>
+      prev.map((slide, i) => (i === idx ? { ...slide, ...patch } : slide))
+    );
+  };
+
+  const handleAddSlide = () => {
+    if (slidesDraft.length >= MAX_HERO_SLIDES) return;
+    const nextSlide = createEmptyHeroSlide({
+      heading: `Slide ${slidesDraft.length + 1}`,
+      subtitle: "",
+      buttonText: "Shop Now",
+      target: "All",
+      active: true,
+    });
+    const nextList = [...slidesDraft, nextSlide];
+    setSlidesDraft(nextList);
+    setActiveSlideIdx(nextList.length - 1);
+  };
+
+  const handleMoveSlide = (direction: "left" | "right") => {
+    const targetIdx =
+      direction === "left" ? safeSlideIdx - 1 : safeSlideIdx + 1;
+    if (targetIdx < 0 || targetIdx >= slidesDraft.length) return;
+    setSlidesDraft((prev) => moveHeroSlide(prev, safeSlideIdx, direction));
+    setActiveSlideIdx(targetIdx);
+  };
+
+  const handleDeleteSlide = (idx: number) => {
+    if (slidesDraft.length <= 1) return;
+    const nextList = slidesDraft.filter((_, i) => i !== idx);
+    setSlidesDraft(nextList);
+    setActiveSlideIdx(Math.min(idx, nextList.length - 1));
+  };
 
   const updateField = <K extends keyof StorefrontSettings>(
     key: K,
@@ -163,12 +237,18 @@ export function AdminStorefrontTab({
       return;
     }
 
+    const targetSlideId = activeSlide.id;
     setHeroUploading(true);
     setHeroUploadPct(0);
     try {
       const url = await uploadImageToCloudinary(file, setHeroUploadPct);
-      updateField("hero_image_url", url);
-      onNotify("success", "Banner image uploaded to Cloudinary — remember to save.");
+      setSlidesDraft((prev) =>
+        prev.map((s) => (s.id === targetSlideId ? { ...s, imageUrl: url } : s))
+      );
+      onNotify(
+        "success",
+        `Uploaded image for Slide ${safeSlideIdx + 1} — remember to save.`
+      );
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : "Banner image upload failed.";
@@ -211,24 +291,38 @@ export function AdminStorefrontTab({
   };
 
   const handleSaveBanner = async () => {
+    const emptyActiveSlides = slidesDraft
+      .map((s, idx) => ({ slide: s, num: idx + 1 }))
+      .filter(({ slide }) => slide.active && !slide.imageUrl.trim());
+    const hasMultiOrEmptyExtra =
+      slidesDraft.length > 1 && emptyActiveSlides.length > 0;
+
     setSavingBanner(true);
     setBannerStatus({ state: "idle", message: "" });
     try {
       await onSaveSettings({
-        hero_image_url: draft.hero_image_url.trim(),
-        hero_show_text: draft.hero_show_text,
-        hero_heading: draft.hero_heading,
-        hero_subtitle: draft.hero_subtitle,
-        hero_show_button: draft.hero_show_button,
-        hero_button_label: draft.hero_button_label,
-        hero_target: draft.hero_target,
-        hero_custom_url: draft.hero_custom_url.trim(),
+        HERO_BANNERS_DATA: serializeHeroBannersData(slidesDraft),
+        HERO_SLIDER_SETTINGS: serializeHeroSliderSettings(sliderDraft),
       });
-      setBannerStatus({
-        state: "saved",
-        message: "Saved to Google Sheets",
-      });
-      onNotify("success", "Hero banner settings saved");
+      if (hasMultiOrEmptyExtra) {
+        const listLabel = emptyActiveSlides
+          .map(({ num }) => `Slide ${num}`)
+          .join(", ");
+        setBannerStatus({
+          state: "saved",
+          message: `Saved (${listLabel} hidden until image URL is added)`,
+        });
+        onNotify(
+          "info",
+          `Banner carousel saved. ${listLabel} won't show on storefront until an image URL is added.`
+        );
+      } else {
+        setBannerStatus({
+          state: "saved",
+          message: "Saved to Google Sheets",
+        });
+        onNotify("success", "Hero banner carousel settings saved");
+      }
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : "Failed to save banner settings.";
@@ -470,14 +564,23 @@ export function AdminStorefrontTab({
     }
   };
 
-  const showText = isSettingTrue(draft.hero_show_text);
-  const showButton = isSettingTrue(draft.hero_show_button);
+  const showText = Boolean(activeSlide.showText);
+  const showButton = Boolean(activeSlide.showButton);
+  const activeTargetIsCustom = isCustomHeroTarget(activeSlide.target);
+  const selectTargetValue = activeTargetIsCustom
+    ? "Custom URL"
+    : activeSlide.target || "All";
+  const customUrlDraft =
+    activeSlide.target === "Custom URL" ? "" : activeSlide.target;
+  const activeSlidesCount = slidesDraft.filter(
+    (s) => s.active && Boolean(s.imageUrl.trim())
+  ).length;
   const codEnabled = isSettingTrue(draft.cod_enabled);
   const upiEnabled = isSettingTrue(draft.upi_enabled);
 
   return (
     <div className="space-y-6">
-      {/* SECTION 1: Hero Banner Manager */}
+      {/* SECTION 1: Multi-Slide Hero Banner Carousel Manager */}
       <div
         data-testid="admin-hero-settings"
         className="bg-white rounded-2xl border border-[#E2E8F0] p-4 sm:p-6 space-y-5"
@@ -488,7 +591,7 @@ export function AdminStorefrontTab({
               Hero Banner Settings
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Customize the main homepage banner image, overlay text, button, and click target.
+              Manage up to {MAX_HERO_SLIDES} homepage banner slides with auto-sliding carousel controls.
             </p>
           </div>
           {bannerStatus.state === "saved" && (
@@ -511,32 +614,188 @@ export function AdminStorefrontTab({
           )}
         </div>
 
-        {/* Live Preview */}
-        <div className="space-y-1.5">
-          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-            Live Preview
-          </span>
+        {/* Live Carousel Preview */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+              Live Preview ({slidesDraft.length}{" "}
+              {slidesDraft.length === 1 ? "slide" : "slides"} &bull;{" "}
+              {activeSlidesCount} live)
+            </span>
+            {slidesDraft.length > 1 && (
+              <button
+                type="button"
+                role="switch"
+                aria-checked={previewAutoPlay}
+                onClick={() => setPreviewAutoPlay((prev) => !prev)}
+                className="inline-flex items-center gap-2 text-[11px] font-semibold text-slate-600 cursor-pointer"
+              >
+                <span>Preview Auto-Slide</span>
+                <span
+                  className={`relative w-8 h-4.5 rounded-full transition-colors ${
+                    previewAutoPlay ? "bg-[#009B9E]" : "bg-slate-300"
+                  }`}
+                >
+                  <span
+                    className={`absolute top-0.5 left-0.5 w-3.5 h-3.5 rounded-full bg-white shadow-xs transition-transform ${
+                      previewAutoPlay ? "translate-x-3.5" : "translate-x-0"
+                    }`}
+                  />
+                </span>
+              </button>
+            )}
+          </div>
           <HeroBanner
             settings={draft}
+            slidesOverride={slidesDraft}
+            sliderOverride={{ ...sliderDraft, autoPlay: previewAutoPlay }}
+            activeSlideIndex={safeSlideIdx}
+            onSlideChange={setActiveSlideIdx}
             onTargetAction={() => {}}
             previewMode
           />
         </div>
 
-        {/* Banner Image Upload / URL */}
+        {/* Slide Management Bar */}
+        <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 space-y-3">
+          <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+            {slidesDraft.map((slide, idx) => {
+              const isSelected = idx === safeSlideIdx;
+              const thumbSrc =
+                slide.imageUrl.trim() && isSafeHttpOrRelativeUrl(slide.imageUrl)
+                  ? slide.imageUrl.trim()
+                  : idx === 0
+                    ? DEFAULT_HERO_IMAGE_URL
+                    : "";
+              return (
+                <button
+                  key={slide.id}
+                  type="button"
+                  data-testid={`hero-slide-tab-${idx}`}
+                  onClick={() => setActiveSlideIdx(idx)}
+                  className={`inline-flex items-center gap-2 h-11 pl-1.5 pr-3 rounded-xl border shrink-0 transition cursor-pointer ${
+                    isSelected
+                      ? "bg-[#132238] border-[#132238] text-white shadow-xs"
+                      : "bg-white border-[#E2E8F0] text-[#132238] hover:border-[#009B9E]"
+                  }`}
+                >
+                  <span className="w-9 h-7 rounded-lg overflow-hidden bg-slate-200 shrink-0 border border-black/10">
+                    {thumbSrc ? (
+                      <img
+                        src={thumbSrc}
+                        alt={`Slide ${idx + 1} thumbnail`}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    ) : null}
+                  </span>
+                  <span className="text-xs font-bold whitespace-nowrap">
+                    Slide {idx + 1}
+                  </span>
+                  <span
+                    aria-label={slide.active ? "Active" : "Inactive"}
+                    className={`w-2 h-2 rounded-full shrink-0 ${
+                      slide.active ? "bg-emerald-400" : "bg-slate-400"
+                    }`}
+                  />
+                </button>
+              );
+            })}
+
+            {slidesDraft.length < MAX_HERO_SLIDES && (
+              <button
+                type="button"
+                data-testid="hero-add-slide"
+                onClick={handleAddSlide}
+                className="inline-flex items-center gap-1.5 h-11 px-3.5 rounded-xl border border-dashed border-[#009B9E] bg-[#E6F6F6]/60 hover:bg-[#E6F6F6] text-[#007F82] text-xs font-bold shrink-0 cursor-pointer transition"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Add Slide</span>
+              </button>
+            )}
+          </div>
+
+          {/* Per-Slide Actions */}
+          <div className="flex items-center justify-between gap-2 flex-wrap pt-2 border-t border-[#E2E8F0]">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-bold text-[#132238]">
+                Editing Slide {safeSlideIdx + 1}
+              </span>
+              <button
+                type="button"
+                data-testid="hero-slide-active-toggle"
+                onClick={() =>
+                  updateSlideAt(safeSlideIdx, { active: !activeSlide.active })
+                }
+                className={`h-7 px-2.5 rounded-lg border text-[11px] font-bold transition cursor-pointer ${
+                  activeSlide.active
+                    ? "bg-[#E6F6F6] border-[#009B9E]/30 text-[#007F82]"
+                    : "bg-slate-100 border-slate-300 text-slate-600"
+                }`}
+              >
+                {activeSlide.active ? "Active" : "Inactive"}
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={safeSlideIdx === 0}
+                onClick={() => handleMoveSlide("left")}
+                aria-label="Move slide left"
+                title="Move left"
+                className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-[#E2E8F0] bg-white hover:bg-slate-50 disabled:opacity-40 text-[11px] font-semibold text-[#132238] cursor-pointer disabled:cursor-not-allowed"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Left</span>
+              </button>
+              <button
+                type="button"
+                disabled={safeSlideIdx === slidesDraft.length - 1}
+                onClick={() => handleMoveSlide("right")}
+                aria-label="Move slide right"
+                title="Move right"
+                className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-[#E2E8F0] bg-white hover:bg-slate-50 disabled:opacity-40 text-[11px] font-semibold text-[#132238] cursor-pointer disabled:cursor-not-allowed"
+              >
+                <span className="hidden sm:inline">Right</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                data-testid="hero-delete-slide"
+                disabled={slidesDraft.length <= 1}
+                onClick={() => handleDeleteSlide(safeSlideIdx)}
+                aria-label={`Delete Slide ${safeSlideIdx + 1}`}
+                title={
+                  slidesDraft.length <= 1
+                    ? "At least one slide is required"
+                    : "Delete slide"
+                }
+                className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 disabled:opacity-40 text-[11px] font-semibold text-[#E11D5A] cursor-pointer disabled:cursor-not-allowed"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Delete</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Selected Slide Image Upload / URL */}
         <div className="space-y-2">
           <label
             htmlFor="hero-image-url"
             className="block text-xs font-semibold text-slate-700"
           >
-            Banner Image URL
+            Slide {safeSlideIdx + 1} Banner Image URL
           </label>
           <div className="flex flex-col sm:flex-row gap-2">
             <input
               id="hero-image-url"
               type="url"
-              value={draft.hero_image_url}
-              onChange={(e) => updateField("hero_image_url", e.target.value)}
+              value={activeSlide.imageUrl}
+              onChange={(e) =>
+                updateSlideAt(safeSlideIdx, { imageUrl: e.target.value })
+              }
               placeholder="Paste image URL or upload to Cloudinary"
               className="flex-1 h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm text-[#132238] focus:outline-none focus:ring-2 focus:ring-[#009B9E]"
             />
@@ -566,19 +825,26 @@ export function AdminStorefrontTab({
                 </span>
               </button>
 
-              {draft.hero_image_url && (
+              {activeSlide.imageUrl && (
                 <button
                   type="button"
-                  onClick={() => updateField("hero_image_url", "")}
-                  title="Reset to default campaign photo"
+                  onClick={() =>
+                    updateSlideAt(safeSlideIdx, { imageUrl: "" })
+                  }
+                  title="Clear image URL"
                   className="inline-flex items-center justify-center gap-1 h-10 px-3 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-xs font-semibold text-slate-600 cursor-pointer"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Reset</span>
+                  <span>Clear</span>
                 </button>
               )}
             </div>
           </div>
+          {!activeSlide.imageUrl.trim() && slidesDraft.length > 1 && (
+            <p className="text-[11px] font-medium text-amber-700">
+              Add an image URL for Slide {safeSlideIdx + 1} so it appears on the storefront carousel.
+            </p>
+          )}
         </div>
 
         {/* Toggle Switches */}
@@ -589,7 +855,7 @@ export function AdminStorefrontTab({
             aria-checked={showText}
             data-testid="toggle-hero-show-text"
             onClick={() =>
-              updateField("hero_show_text", showText ? "false" : "true")
+              updateSlideAt(safeSlideIdx, { showText: !showText })
             }
             className="flex items-center justify-between gap-3 p-3.5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] hover:border-[#009B9E] transition cursor-pointer text-left"
           >
@@ -620,7 +886,7 @@ export function AdminStorefrontTab({
             aria-checked={showButton}
             data-testid="toggle-hero-show-button"
             onClick={() =>
-              updateField("hero_show_button", showButton ? "false" : "true")
+              updateSlideAt(safeSlideIdx, { showButton: !showButton })
             }
             className="flex items-center justify-between gap-3 p-3.5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] hover:border-[#009B9E] transition cursor-pointer text-left"
           >
@@ -657,8 +923,10 @@ export function AdminStorefrontTab({
               <input
                 id="hero-heading"
                 type="text"
-                value={draft.hero_heading}
-                onChange={(e) => updateField("hero_heading", e.target.value)}
+                value={activeSlide.heading}
+                onChange={(e) =>
+                  updateSlideAt(safeSlideIdx, { heading: e.target.value })
+                }
                 placeholder="ZOODI Streetwear Collection"
                 className="w-full h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm text-[#132238] focus:outline-none focus:ring-2 focus:ring-[#009B9E]"
               />
@@ -674,8 +942,10 @@ export function AdminStorefrontTab({
               <input
                 id="hero-subtitle"
                 type="text"
-                value={draft.hero_subtitle}
-                onChange={(e) => updateField("hero_subtitle", e.target.value)}
+                value={activeSlide.subtitle}
+                onChange={(e) =>
+                  updateSlideAt(safeSlideIdx, { subtitle: e.target.value })
+                }
                 placeholder="Flat 20% Off | Heavyweight Tees & Joggers"
                 className="w-full h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm text-[#132238] focus:outline-none focus:ring-2 focus:ring-[#009B9E]"
               />
@@ -683,7 +953,7 @@ export function AdminStorefrontTab({
           </div>
         )}
 
-        {/* Button Label & Target Selector */}
+        {/* Button Text & Target Selector */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
           {showButton && (
             <div>
@@ -691,14 +961,14 @@ export function AdminStorefrontTab({
                 htmlFor="hero-button-label"
                 className="block text-xs font-semibold text-slate-700 mb-1"
               >
-                Button Label
+                Button Text
               </label>
               <input
                 id="hero-button-label"
                 type="text"
-                value={draft.hero_button_label}
+                value={activeSlide.buttonText}
                 onChange={(e) =>
-                  updateField("hero_button_label", e.target.value)
+                  updateSlideAt(safeSlideIdx, { buttonText: e.target.value })
                 }
                 placeholder="Shop Now"
                 className="w-full h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm text-[#132238] focus:outline-none focus:ring-2 focus:ring-[#009B9E]"
@@ -715,11 +985,14 @@ export function AdminStorefrontTab({
             </label>
             <select
               id="hero-target"
-              value={draft.hero_target}
-              onChange={(e) => updateField("hero_target", e.target.value)}
+              value={selectTargetValue}
+              onChange={(e) => {
+                const nextVal = e.target.value;
+                updateSlideAt(safeSlideIdx, { target: nextVal });
+              }}
               className="w-full h-10 px-3 rounded-xl border border-[#CBD5E1] bg-white text-sm font-medium text-[#132238] focus:outline-none focus:ring-2 focus:ring-[#009B9E]"
             >
-              {HERO_TARGET_OPTIONS.map((opt) => (
+              {HERO_BANNER_TARGET_OPTIONS.map((opt) => (
                 <option key={opt} value={opt}>
                   {opt}
                 </option>
@@ -727,24 +1000,93 @@ export function AdminStorefrontTab({
             </select>
           </div>
 
-          {draft.hero_target === "Custom URL" && (
+          {activeTargetIsCustom && (
             <div className="sm:col-span-2">
               <label
                 htmlFor="hero-custom-url"
                 className="block text-xs font-semibold text-slate-700 mb-1"
               >
-                Custom URL
+                Custom URL / Path
               </label>
               <input
                 id="hero-custom-url"
-                type="url"
-                value={draft.hero_custom_url}
-                onChange={(e) => updateField("hero_custom_url", e.target.value)}
-                placeholder="https://..."
+                type="text"
+                value={customUrlDraft}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  updateSlideAt(safeSlideIdx, {
+                    target: val.trim() ? val : "Custom URL",
+                  });
+                }}
+                placeholder="https://example.com/offer or /collections"
                 className="w-full h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm text-[#132238] focus:outline-none focus:ring-2 focus:ring-[#009B9E]"
               />
             </div>
           )}
+        </div>
+
+        {/* Auto-Slide Settings Row */}
+        <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={sliderDraft.autoPlay}
+            data-testid="toggle-hero-autoplay"
+            onClick={() =>
+              setSliderDraft((prev) => ({
+                ...prev,
+                autoPlay: !prev.autoPlay,
+              }))
+            }
+            className="flex items-center gap-3 cursor-pointer text-left"
+          >
+            <span
+              className={`relative w-10 h-6 rounded-full shrink-0 transition-colors ${
+                sliderDraft.autoPlay ? "bg-[#009B9E]" : "bg-slate-300"
+              }`}
+            >
+              <span
+                className={`absolute top-1 left-1 w-4 h-4 rounded-full bg-white shadow-xs transition-transform ${
+                  sliderDraft.autoPlay ? "translate-x-4" : "translate-x-0"
+                }`}
+              />
+            </span>
+            <div>
+              <p className="text-xs font-bold text-[#132238]">
+                Auto-Slide Carousel
+              </p>
+              <p className="text-[11px] text-slate-500">
+                Pauses on hover, touch, or when tab is hidden
+              </p>
+            </div>
+          </button>
+
+          <div className="flex items-center gap-2">
+            <label
+              htmlFor="hero-interval-select"
+              className="text-xs font-semibold text-slate-600 shrink-0"
+            >
+              Interval
+            </label>
+            <select
+              id="hero-interval-select"
+              data-testid="hero-interval-select"
+              value={sliderDraft.intervalSec}
+              onChange={(e) =>
+                setSliderDraft((prev) => ({
+                  ...prev,
+                  intervalSec: Number(e.target.value) || 4,
+                }))
+              }
+              className="h-9 px-3 rounded-lg border border-[#CBD5E1] bg-white text-xs font-bold text-[#132238] focus:outline-none focus:ring-2 focus:ring-[#009B9E]"
+            >
+              {HERO_INTERVAL_OPTIONS.map((sec) => (
+                <option key={sec} value={sec}>
+                  {sec}s
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
 
         <button

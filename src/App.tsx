@@ -1209,6 +1209,15 @@ export default function App() {
       return;
     }
 
+    if (clean.toLowerCase() === "special offers") {
+      clearAllCatalogFilters();
+      if (showSpecialOffers) {
+        setSelectedCategory(SPECIAL_OFFERS_CATEGORY);
+      }
+      catalogSectionRef.current?.scrollIntoView({ behavior: "smooth" });
+      return;
+    }
+
     if (clean === "Trending" || clean === "Best Selling") {
       clearAllCatalogFilters();
       window.setTimeout(() => {
@@ -1231,7 +1240,7 @@ export default function App() {
     }
 
     catalogSectionRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [clearAllCatalogFilters]);
+  }, [clearAllCatalogFilters, showSpecialOffers]);
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F8FAFC] text-[#132238]">
@@ -1303,9 +1312,10 @@ export default function App() {
               </button>
             </div>
 
-            {/* Customizable Hero Banner */}
+            {/* Customizable Hero Banner Carousel */}
             <HeroBanner
               settings={settings}
+              hasActiveOffers={showSpecialOffers}
               onTargetAction={handleHeroTargetAction}
             />
 

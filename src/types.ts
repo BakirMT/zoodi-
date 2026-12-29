@@ -188,6 +188,25 @@ export interface StorefrontSettings {
   color_palette: string;
   EVENTS_DATA: string;
   COUPONS_DATA: string;
+  HERO_BANNERS_DATA: string;
+  HERO_SLIDER_SETTINGS: string;
+}
+
+export interface HeroBannerSlide {
+  id: string;
+  imageUrl: string;
+  showText: boolean;
+  heading: string;
+  subtitle: string;
+  showButton: boolean;
+  buttonText: string;
+  target: string;
+  active: boolean;
+}
+
+export interface HeroSliderSettings {
+  autoPlay: boolean;
+  intervalSec: number;
 }
 
 export interface ApiSettingsResponse {

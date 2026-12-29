@@ -72,6 +72,8 @@ export const DEFAULT_STOREFRONT_SETTINGS: StorefrontSettings = {
   color_palette: "",
   EVENTS_DATA: "[]",
   COUPONS_DATA: "[]",
+  HERO_BANNERS_DATA: "",
+  HERO_SLIDER_SETTINGS: JSON.stringify({ autoPlay: true, intervalSec: 4 }),
 };
 
 function toCsvSetting(raw: unknown, fallbackCsv: string): string {
@@ -222,6 +224,20 @@ export function normalizeStorefrontSettings(
           ? source.COUPONS_DATA.trim() || "[]"
           : JSON.stringify(source.COUPONS_DATA)
         : DEFAULT_STOREFRONT_SETTINGS.COUPONS_DATA,
+    HERO_BANNERS_DATA:
+      source.HERO_BANNERS_DATA !== undefined && source.HERO_BANNERS_DATA !== null
+        ? typeof source.HERO_BANNERS_DATA === "string"
+          ? source.HERO_BANNERS_DATA.trim()
+          : JSON.stringify(source.HERO_BANNERS_DATA)
+        : DEFAULT_STOREFRONT_SETTINGS.HERO_BANNERS_DATA,
+    HERO_SLIDER_SETTINGS:
+      source.HERO_SLIDER_SETTINGS !== undefined &&
+      source.HERO_SLIDER_SETTINGS !== null
+        ? typeof source.HERO_SLIDER_SETTINGS === "string"
+          ? source.HERO_SLIDER_SETTINGS.trim() ||
+            DEFAULT_STOREFRONT_SETTINGS.HERO_SLIDER_SETTINGS
+          : JSON.stringify(source.HERO_SLIDER_SETTINGS)
+        : DEFAULT_STOREFRONT_SETTINGS.HERO_SLIDER_SETTINGS,
   };
 }
 
