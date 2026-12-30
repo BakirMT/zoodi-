@@ -6,6 +6,8 @@
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
+  "orientation": "portrait",
+  "categories": ["shopping"],
   "theme_color": "#0d9488",
   "background_color": "#ffffff",
   "icons": [
